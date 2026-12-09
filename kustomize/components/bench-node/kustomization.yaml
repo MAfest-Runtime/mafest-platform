@@ -1,0 +1,22 @@
+# Deployment와 Job을 측정용 GPU 노드에만 배치한다.
+#
+# label과 taint가 둘 다 필요하다.
+# - role label: RuntimeClass/nvidia가 운영 taint(gpu-serving) 허용을 자동으로 더한다. 이 label을 고르지 않으면
+#   측정 Pod가 운영 GPU 노드로 갈 수 있다.
+# - gpu-bench taint 허용: 운영 Pod가 측정용 노드로 오지 않게 막는 taint를 측정 Pod만 통과한다.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: Deployment|Job
+    patch: |-
+      - op: add
+        path: /spec/template/spec/nodeSelector/personaruntime.xyz~1gpu-role
+        value: bench
+      - op: replace
+        path: /spec/template/spec/tolerations
+        value:
+          - key: personaruntime.xyz/dedicated
+            operator: Equal
+            value: gpu-bench
+            effect: NoSchedule

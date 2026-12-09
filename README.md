@@ -31,6 +31,7 @@ MAfest Runtime의 Kubernetes, 네트워크, 스토리지, 배포 선언과 운�
 | `kustomize/base/` | 리소스 정의 |
 | `kustomize/components/serving-profiles/` | vLLM 서빙 프로필(모델 id, revision, 노출 이름, 엔진 인자). 다운로드 Job과 vLLM이 함께 읽는다 |
 | `kustomize/overlays/{prod,exp}/` | 운영 Application과 수동 적용 대상, 실험 overlay(`persona-vllm-bf16`은 롤백용) |
+| `kustomize/overlays/bench/` | 측정용 GPU 노드의 모델 비교 환경. 선언만 있고 적용하지 않았다 |
 | `scripts/` | 렌더·정책 검증과 Sync 사전 점검 |
 | `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab 선언, 구성도 |
 
@@ -62,6 +63,7 @@ Argo 밖에서 사람이 `kubectl apply -k`로 적용하는 대상과 이유는 
 | `persona-vllm`, `persona-model-cache`, `persona-model-seed-*` | 모델 로딩과 캐시는 기동 순서와 자원 확인이 필요해 Application을 만들지 않는다 |
 | `persona-inference-netpol` | vLLM 정책은 allow를 먼저, default-deny를 마지막에 적용한다. kubectl은 sync-wave를 읽지 않는다 |
 | `traefik-networkpolicy`, `traefik-observability` | Traefik 본체가 Helm으로 Argo 밖에 설치돼 있어 같은 방식으로 다룬다 |
+| `bench/*` | 모델을 비교할 때만 올리고 지운다. 절차는 `bootstrap/persona-bench/README.md` |
 | `mafest-load`, `exp/persona-vllm-bf16` | 일회성 적재 Job(stage → graph), BF16 비교와 롤백 |
 
 `persona-*` 이름(edge, inference, vllm, model-cache, model-seed)은 이전 이름을 이어 쓰는 리소스다.

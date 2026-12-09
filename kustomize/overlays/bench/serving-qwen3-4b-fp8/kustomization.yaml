@@ -1,0 +1,7 @@
+# 1차 비교 기준 모델을 측정용 노드에 띄운다. 적용 순서는 bootstrap/persona-bench/README.md에 있다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base/persona-bench/serving
+components:
+  - ../../../components/serving-profiles/bench-qwen3-4b-fp8

@@ -21,11 +21,23 @@ kubectl kustomize "$overlays/prod/persona-model-seed-qwen3-4b-fp8" >"$render_dir
 kubectl kustomize "$overlays/exp/persona-vllm-bf16" >"$render_dir/bf16-serving.yaml"
 kubectl kustomize "$overlays/prod/persona-model-cache" >"$render_dir/bf16-seed.yaml"
 kubectl kustomize "$overlays/prod/mafest-app" >"$render_dir/app.yaml"
+kubectl kustomize "$overlays/prod/gpu-runtime" >"$render_dir/runtime.yaml"
+kubectl kustomize "$overlays/bench/environment" >"$render_dir/bench-environment.yaml"
+# 측정 프로필은 serving-<모델>과 seed-<모델>이 한 쌍이다. 새 모델을 더해도 검사에서 빠지지 않게 찾아서 돈다.
+bench_profiles=''
+for serving_dir in "$overlays"/bench/serving-*; do
+  profile=${serving_dir##*/serving-}
+  kubectl kustomize "$serving_dir" >"$render_dir/bench-$profile-serving.yaml"
+  kubectl kustomize "$overlays/bench/seed-$profile" >"$render_dir/bench-$profile-seed.yaml"
+  bench_profiles="$bench_profiles bench-$profile"
+done
 
-ruby -ryaml - "$render_dir" <<'RUBY'
+# 프로필 이름에는 공백이 없으므로 bench_profiles를 나눠 넘긴다.
+# shellcheck disable=SC2086
+ruby -ryaml - "$render_dir" "$repo_dir/argocd" $bench_profiles <<'RUBY'
 # encoding: utf-8
 Encoding.default_external = Encoding::UTF_8
-render_dir = ARGV.fetch(0)
+render_dir, argocd_dir, *bench_profiles = ARGV
 
 def find_resource(path, kind, name = nil)
   found = YAML.load_stream(File.read(path)).compact.select do |item|
@@ -56,13 +68,38 @@ def option_value(command, option)
   command.fetch(positions.first + 1)
 end
 
+GPU_POOL = { "personaruntime.xyz/node-pool" => "gpu" }.freeze
+# 두 GPU 노드가 조인할 때 받는 label과 taint. 측정용 노드도 RuntimeClass·device plugin이 고르는 풀 label을 갖는다.
+SERVING_NODE = { labels: GPU_POOL, taint: "gpu-serving" }.freeze
+BENCH_NODE = { labels: GPU_POOL.merge("personaruntime.xyz/gpu-role" => "bench"), taint: "gpu-bench" }.freeze
+RUNTIME_CLASS = find_resource("#{render_dir}/runtime.yaml", "RuntimeClass", "nvidia").fetch("scheduling")
+
+# RuntimeClass를 쓰는 Pod에는 API 서버가 nodeSelector와 toleration을 더한다. 선언만 보면 막힌 것 같아도 실제로는
+# 운영 taint를 허용하게 되므로 합친 값으로 판단한다.
+def schedulable?(pod, node)
+  added = pod["runtimeClassName"] == "nvidia" ? RUNTIME_CLASS : {}
+  selector = pod.fetch("nodeSelector", {}).merge(added.fetch("nodeSelector", {}))
+  tolerations = pod.fetch("tolerations", []) + added.fetch("tolerations", [])
+  selector.all? { |key, value| node[:labels][key] == value } && tolerations.any? do |item|
+    [nil, "personaruntime.xyz/dedicated"].include?(item["key"]) &&
+      (item["operator"] == "Exists" || item["value"] == node[:taint]) &&
+      [nil, "NoSchedule"].include?(item["effect"])
+  end
+end
+
 served_names = {}
-%w[fp8 bf16].each do |profile|
+(%w[fp8 bf16] + bench_profiles).each do |profile|
   pod = find_resource("#{render_dir}/#{profile}-serving.yaml", "Deployment").dig("spec", "template", "spec")
   vllm = container(pod, "containers", "vllm")
   check = container(pod, "initContainers", "verify-model-cache")
-  seed = container(find_resource("#{render_dir}/#{profile}-seed.yaml", "Job").dig("spec", "template", "spec"),
-                   "containers", "seed")
+  seed_pod = find_resource("#{render_dir}/#{profile}-seed.yaml", "Job").dig("spec", "template", "spec")
+  seed = container(seed_pod, "containers", "seed")
+
+  own_node, other_node = bench_profiles.include?(profile) ? [BENCH_NODE, SERVING_NODE] : [SERVING_NODE, BENCH_NODE]
+  { "vLLM" => pod, "다운로드 Job" => seed_pod }.each do |name, spec|
+    raise "#{profile}: #{name}이 자기 GPU 노드에 배치될 수 없다" unless schedulable?(spec, own_node)
+    raise "#{profile}: #{name}이 다른 용도의 GPU 노드에 배치될 수 있다" if schedulable?(spec, other_node)
+  end
 
   seed_env = resolved_env(seed)
   model_id, revision = seed_env.values_at("MODEL_ID", "MODEL_REVISION")
@@ -89,12 +126,75 @@ served_names = {}
   served_names[profile] = option_value(command, "--served-model-name")
 end
 
-# 두 프로필 모두 운영 API가 부르는 이름을 유지해야 한다. 다르면 전환이나 되돌리기 직후 API가 404를 받는다.
+# 운영과 BF16은 운영 API가 부르는 이름을 유지해야 한다. 다르면 전환이나 되돌리기 직후 API가 404를 받는다.
 api = find_resource("#{render_dir}/app.yaml", "Deployment", "mafest-api").dig("spec", "template", "spec")
 api_model = resolved_env(container(api, "containers", "api"))["MAFEST_LLM_MODEL"]
-served_names.each do |profile, name|
+%w[fp8 bf16].each do |profile|
+  name = served_names.fetch(profile)
   raise "#{profile}: 노출 이름이 API의 MAFEST_LLM_MODEL과 다르다: #{name} != #{api_model}" unless name == api_model
 end
 
-puts "서빙 프로필(fp8·bf16) 렌더 검사 통과"
+# ── 측정 환경 ────────────────────────────────────────────────────────────────
+# 측정 결과와 지표는 노출 이름으로 모델을 구분한다.
+raise "측정 프로필의 노출 이름이 서로 겹치거나 운영과 같다" unless
+  (served_names.values_at(*bench_profiles) + [api_model]).uniq.length == bench_profiles.length + 1
+
+production_image = container(find_resource("#{render_dir}/fp8-serving.yaml", "Deployment").dig("spec", "template", "spec"),
+                             "containers", "vllm").fetch("image")
+bench_profiles.each do |profile|
+  %w[serving seed].each do |part|
+    YAML.load_stream(File.read("#{render_dir}/#{profile}-#{part}.yaml")).compact.each do |item|
+      raise "#{profile}: #{item['kind']}가 persona-bench 밖에 있다" unless item.dig("metadata", "namespace") == "persona-bench"
+    end
+  end
+  deployment = find_resource("#{render_dir}/#{profile}-serving.yaml", "Deployment")
+  # 같은 이름을 쓰면 다음 프로필이 앞 프로필을 대체한다. 이름이 다르면 두 vLLM이 GPU 한 장을 다툰다.
+  raise "#{profile}: 측정용 vLLM은 persona-vllm 하나를 바꿔 가며 쓴다" unless
+    deployment.dig("metadata", "name") == "persona-vllm" && deployment.dig("spec", "replicas") == 1 &&
+    deployment.dig("spec", "strategy", "type") == "Recreate"
+  vllm = container(deployment.dig("spec", "template", "spec"), "containers", "vllm")
+  raise "#{profile}: vLLM 이미지가 운영과 다르다" unless vllm["image"] == production_image
+end
+
+environment = YAML.load_stream(File.read("#{render_dir}/bench-environment.yaml")).compact
+raise "측정 환경에 persona-bench 밖의 자원이 있다" unless environment.all? do |item|
+  (item["kind"] == "Namespace" ? item.dig("metadata", "name") : item.dig("metadata", "namespace")) == "persona-bench"
+end
+raise "측정 환경에 모델 볼륨이 없다" unless environment.any? { |item| item["kind"] == "PersistentVolumeClaim" }
+
+policies = environment.select { |item| %w[NetworkPolicy CiliumNetworkPolicy].include?(item["kind"]) }
+raise "persona-bench에 ingress·egress 기본 차단이 없다" unless policies.any? do |item|
+  item.dig("spec", "podSelector") == {} && item.dig("spec", "policyTypes").to_a.sort == %w[Egress Ingress] &&
+  !item["spec"].key?("ingress") && !item["spec"].key?("egress")
+end
+
+# 정책은 더해지므로 파일별이 아니라 namespace 전체에서 열린 규칙을 본다.
+raise "측정 환경에 열린 ingress가 있다" if policies.any? { |item| item["spec"]["ingress"].to_a.any? }
+fqdn_rules = []
+policies.flat_map { |item| item["spec"]["egress"].to_a.map { |rule| [item, rule] } }.each do |item, rule|
+  if rule.key?("toFQDNs")
+    raise "외부 호스트는 다운로드 Job에만 연다" unless
+      item.dig("spec", "endpointSelector", "matchLabels") == { "app.kubernetes.io/name" => "persona-vllm-model-seed" }
+    fqdn_rules << rule
+    next
+  end
+  peers = rule["to"] || rule["toEndpoints"]
+  ports = rule["ports"] || rule["toPorts"].to_a.flat_map { |entry| entry["ports"] }
+  dns_only = peers.to_a.length == 1 && peers.first.to_s.include?("kube-system") && peers.first.to_s.include?("kube-dns") &&
+             ports.to_a.any? && ports.all? { |port| port["port"].to_s == "53" }
+  raise "DNS와 모델 저장소 말고 열린 egress가 있다: #{item.dig('metadata', 'name')}" unless dns_only
+end
+raise "다운로드 Job이 쓸 모델 저장소 규칙이 정확히 1개여야 한다" unless fqdn_rules.length == 1
+fqdn_rules.each do |rule|
+  raise "외부 호스트에 와일드카드를 쓰지 않는다" unless rule["toFQDNs"].all? { |host| host.keys == ["matchName"] && !host["matchName"].include?("*") }
+  raise "외부 호스트는 HTTPS(TCP 443)만 연다" unless
+    rule["toPorts"].to_a.flat_map { |entry| entry["ports"] } == [{ "port" => "443", "protocol" => "TCP" }]
+end
+
+# 측정 자원은 회차마다 사람이 올리고 지운다. Argo가 소유하면 지운 자원이 다음 Sync 때 되살아난다.
+Dir.glob("#{argocd_dir}/**/*.yaml").each do |path|
+  raise "Argo 선언이 측정 환경을 가리킨다: #{File.basename(path)}" if File.read(path).include?("overlays/bench")
+end
+
+puts "서빙 프로필(#{served_names.keys.join('·')})과 측정 환경 렌더 검사 통과"
 RUBY

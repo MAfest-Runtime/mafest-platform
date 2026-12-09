@@ -13,13 +13,31 @@ trap 'rm -rf "$test_dir"' EXIT HUP INT TERM
 log="$test_dir/result.log"
 
 mkdir "$test_dir/scripts"
-cp -R "$repo_dir/kustomize" "$test_dir/"
+cp -R "$repo_dir/kustomize" "$repo_dir/argocd" "$test_dir/"
 cp "$repo_dir/scripts/validate-serving-profiles.sh" "$test_dir/scripts/"
 
-# ── 다운로드와 서빙의 revision 불일치 ────────────────────────────────────────
+# $1 사례 이름, $2 기대 문구
+assert_detected() {
+  if sh "$test_dir/scripts/validate-serving-profiles.sh" >"$log" 2>&1; then
+    echo "누락: $1 — 검사가 통과했다" >&2
+    exit 1
+  fi
+  grep -qF "$2" "$log" || { echo "기대와 다른 이유로 실패했다: $1" >&2; cat "$log" >&2; exit 1; }
+  echo "검출: $1"
+}
+
 # 결함이 없는 복사본이 먼저 통과해야 아래 실패를 결함 때문이라고 볼 수 있다.
 sh "$test_dir/scripts/validate-serving-profiles.sh" >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
 
+# ── 측정 Pod의 역할 label 누락 ───────────────────────────────────────────────
+# taint 허용은 그대로여도 RuntimeClass가 운영 taint 허용을 더하므로 운영 GPU 노드로 갈 수 있게 된다.
+bench_node="$test_dir/kustomize/components/bench-node/kustomization.yaml"
+cp "$bench_node" "$test_dir/bench-node.orig"
+sed '/op: add/,/value: bench/d' "$test_dir/bench-node.orig" >"$bench_node"
+assert_detected "측정 Pod의 역할 label 누락" "다른 용도의 GPU 노드에 배치될 수 있다"
+cp "$test_dir/bench-node.orig" "$bench_node"
+
+# ── 다운로드와 서빙의 revision 불일치 ────────────────────────────────────────
 # 프로필을 거치지 않고 다운로드 Job의 revision만 덮어쓴 상황이다.
 cat >>"$test_dir/kustomize/overlays/prod/persona-model-seed-qwen3-4b-fp8/kustomization.yaml" <<'YAML'
   - target:
@@ -38,12 +56,7 @@ cat >>"$test_dir/kustomize/overlays/prod/persona-model-seed-qwen3-4b-fp8/kustomi
                   - name: MODEL_REVISION
                     value: "0000000000000000000000000000000000000000"
 YAML
-if sh "$test_dir/scripts/validate-serving-profiles.sh" >"$log" 2>&1; then
-  echo "누락: 다운로드와 서빙의 revision이 다른데 통과했다" >&2
-  exit 1
-fi
-grep -qF "다운로드 모델과 서빙 모델이 다르다" "$log" || { echo "기대와 다른 이유로 실패했다" >&2; cat "$log" >&2; exit 1; }
-echo "검출: 다운로드와 서빙의 revision 불일치"
+assert_detected "다운로드와 서빙의 revision 불일치" "다운로드 모델과 서빙 모델이 다르다"
 
 # ── vLLM 시작 전 확인 ────────────────────────────────────────────────────────
 # 렌더된 스크립트를 그대로 꺼내 합성 모델 폴더에 실행한다.
