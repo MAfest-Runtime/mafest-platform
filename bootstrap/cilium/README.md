@@ -167,7 +167,7 @@ SERVFAIL은 0이었다. 원인은 아직 모른다. 다음 실패 때 원인을 
   NetworkPolicy는 바꾸지 않았다. node-exporter(9100)가 이미 같은 경로로 수집되고 있다.
   GPU 노드에서 막히는지는 노드에서 `sudo ufw status`, `sudo nft list ruleset | head -40`으로 확인한다.
 - 렌더 확인: `sh scripts/validate-cilium-metrics-values.sh`(ServiceMonitor 2개·라벨·hubble 옵션),
-  `sh scripts/validate-monitoring-manifests.sh`(node-exporter 인자), `sh scripts/validate-alert-rules.sh`(알림 규칙).
+  `sh scripts/validate-monitoring-manifests.sh`(node-exporter 인자), 알림 규칙은 mafest-monitoring의 `python scripts/check_rules.py`.
 
 ### 적용 순서와 재시작 영향
 

@@ -5,14 +5,14 @@ persona-vllm-model-seed Job이 vLLM image(huggingface_hub 포함) 안에서 실�
 흐름:
 1. Hugging Face API에서 고정 revision의 metadata(`files_metadata=True`)를 읽는다. 돌려받은
    commit이 요청한 40자리 revision과 정확히 같아야 한다 — branch 이름이나 짧은 해시는 받지 않는다.
-2. `snapshot_download`로 staging 디렉터리(`/models/.staging/<revision>`)에 받는다.
-3. staging을 metadata와 대조한다. 명령이 0으로 끝난 것만으로는 완료가 아니다.
+2. upstream 파일 목록에 필수 파일(config·tokenizer)과 가중치가 있는지 본다. 없으면 내려받지 않고 실패한다.
+3. `snapshot_download`로 staging 디렉터리(`/models/.staging/<revision>`)에 받는다.
+4. staging을 metadata와 대조한다. 명령이 0으로 끝난 것만으로는 완료가 아니다.
    - 파일 목록이 upstream과 정확히 같다(빠진 파일·남는 파일 모두 실패).
    - 파일마다 크기가 같다.
    - LFS 파일(가중치·tokenizer.json)은 sha256, 나머지는 git blob sha1이 같다.
-   - 필수 파일(config·tokenizer)과 가중치가 있다. 가중치는 weight index가 있으면 index가 가리키는 shard가
-     모두 있어야 하고, index가 없는 단일 파일 체크포인트(예: 공식 FP8)는 `model.safetensors`가 있어야 한다.
-4. 통과하면 manifest와 완료 marker를 쓰고 최종 경로(`/models/<model id>/<revision>`)로 rename한다.
+   - weight index가 있으면 index가 가리키는 shard가 모두 있다.
+5. 통과하면 manifest와 완료 marker를 쓰고 최종 경로(`/models/<model id>/<revision>`)로 rename한다.
    같은 파일시스템 안의 rename이라 "절반만 받은 최종 경로"가 생기지 않는다.
 
 이미 marker가 있는 최종 경로는 다시 받지 않고 같은 기준으로 재검증만 한다. 재검증이 실패하면
@@ -42,11 +42,11 @@ MARKER_NAME = ".persona-seed-complete.json"
 MANIFEST_NAME = ".persona-seed-manifest.json"
 # snapshot_download(local_dir=...)가 local_dir 안에 두는 다운로드 metadata. 모델 파일이 아니다.
 HUB_LOCAL_METADATA_DIR = ".cache"
-# vLLM이 모델을 올리는 데 반드시 필요한 파일. 하나라도 없으면 upstream 목록과 같더라도 실패로 본다
-# — upstream repo 구성이 바뀌어 이 파일들이 사라졌다면 그대로 서빙하면 안 된다.
+# vLLM이 모델을 올리는 데 반드시 필요한 파일. upstream에 하나라도 없으면 내려받지 않는다.
+# generation_config.json은 넣지 않는다. 기본 sampling 값일 뿐이라 없는 모델(예: Qwen3.5-4B)도 서빙할 수 있다.
+# 그래도 upstream에 있으면 다른 파일과 똑같이 크기와 해시를 대조한다.
 REQUIRED_FILES = (
     "config.json",
-    "generation_config.json",
     "tokenizer.json",
     "tokenizer_config.json",
 )
@@ -124,15 +124,18 @@ def local_files(root: Path) -> set[str]:
     return files
 
 
+def require_servable_files(expected: dict[str, ExpectedFile]) -> None:
+    """upstream 목록만 보고 서빙할 수 없는 모델을 거부한다. 수 GiB를 받은 뒤에 실패하지 않게 다운로드 전에 부른다."""
+    missing = [name for name in REQUIRED_FILES if name not in expected]
+    if WEIGHT_INDEX_NAME not in expected and SINGLE_WEIGHT_NAME not in expected:
+        missing.append(f"{WEIGHT_INDEX_NAME} 또는 {SINGLE_WEIGHT_NAME}")
+    if missing:
+        raise SeedError(f"upstream에 필수 파일이 없다: {missing}")
+
+
 def verify_directory(root: Path, expected: dict[str, ExpectedFile]) -> list[str]:
     """root가 upstream과 같은지 본다. 문제 목록을 돌려준다(비어 있으면 통과)."""
     problems: list[str] = []
-    missing_required = [name for name in REQUIRED_FILES if name not in expected]
-    if missing_required:
-        problems.append(f"upstream에 필수 파일이 없다: {missing_required}")
-    if WEIGHT_INDEX_NAME not in expected and SINGLE_WEIGHT_NAME not in expected:
-        problems.append(f"upstream에 가중치가 없다: {WEIGHT_INDEX_NAME} 또는 {SINGLE_WEIGHT_NAME}")
-
     present = local_files(root)
     for name in sorted(set(expected) - present):
         problems.append(f"파일이 없다: {name}")
@@ -164,7 +167,11 @@ def verify_directory(root: Path, expected: dict[str, ExpectedFile]) -> list[str]
 
 
 def write_manifest(root: Path, model_id: str, revision: str, expected: dict[str, ExpectedFile]) -> None:
-    """무엇을 대조했는지 cache 안에 남긴다. vLLM 배포 전 사람이 읽는 증거다."""
+    """무엇을 대조했는지 cache 안에 남긴다.
+
+    vLLM의 initContainer(verify-model-cache)가 두 파일의 model_id·revision과 manifest의 path·size를 읽어 시작
+    여부를 정한다. 이 필드를 바꾸면 그쪽도 함께 고치고, 이미 받은 모델도 통과하는지 확인한다.
+    """
     manifest = {
         "model_id": model_id,
         "revision": revision,
@@ -198,6 +205,7 @@ def seed(model_id: str, revision: str, target: Path, api: object, download: obje
     if getattr(info, "sha", None) != revision:
         raise SeedError(f"upstream이 돌려준 commit {getattr(info, 'sha', None)}이 요청 revision과 다르다")
     expected = expected_files_from_siblings(list(getattr(info, "siblings", None) or []))
+    require_servable_files(expected)
 
     final = target / model_id / revision
     if (final / MARKER_NAME).is_file():

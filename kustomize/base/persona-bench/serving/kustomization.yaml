@@ -1,0 +1,25 @@
+# 측정용 vLLM. 운영과 같은 Deployment·Service 선언을 persona-bench namespace와 측정용 GPU 노드로 옮긴다.
+# 모델은 overlays/bench/serving-<모델>이 프로필로 정한다.
+#
+# 모든 측정 프로필이 Deployment 이름 persona-vllm을 함께 쓴다. 다음 프로필을 적용하면 Recreate가 앞 Pod를
+# 내린 뒤 새 Pod를 띄우므로 GPU 한 장을 두 모델이 다투지 않는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: persona-bench
+resources:
+  - ../../persona-vllm
+  - podmonitor.yaml
+components:
+  - ../../../components/bench-node
+patches:
+  # 운영 PodMonitor는 persona-inference를 수집하도록 고정돼 있다. 여기서도 만들면 운영 vLLM을 두 번 수집한다.
+  # 측정용 vLLM은 podmonitor.yaml이 지표 이름을 바꿔 따로 수집한다.
+  - target:
+      kind: PodMonitor
+      name: persona-vllm
+    patch: |-
+      $patch: delete
+      apiVersion: monitoring.coreos.com/v1
+      kind: PodMonitor
+      metadata:
+        name: persona-vllm

@@ -1,0 +1,16 @@
+# 1차 비교 후보 Qwen/Qwen3.5-4B를 측정용 모델 볼륨에 받는다. serving-qwen35-4b과 같은 프로필을 읽는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base/persona-bench/seed
+components:
+  - ../../../components/serving-profiles/bench-qwen35-4b
+patches:
+  # Job은 불변이라 모델마다 이름이 달라야 한다.
+  - target:
+      kind: Job
+      name: persona-vllm-model-seed
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: persona-vllm-model-seed-qwen35-4b

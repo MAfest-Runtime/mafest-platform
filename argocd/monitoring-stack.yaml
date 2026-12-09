@@ -17,12 +17,17 @@ spec:
         releaseName: monitoring-stack
         valueFiles:
           - $values/helm/values/monitoring-stack.yaml
-    # ref source 이면서 path 를 가진다: values 파일을 읽을 뿐 아니라 이 경로(실험 관측 Grafana 대시보드
-    # ConfigMap)도 같은 Application 이 렌더한다. 차트 source 는 바꾸지 않는다.
+    # values 파일만 준다. 차트 source 는 바꾸지 않는다.
     - repoURL: https://github.com/MAfest-Runtime/mafest-platform.git
       targetRevision: develop
       ref: values
-      path: kustomize/overlays/prod/grafana-dashboards
+    # 대시보드 ConfigMap과 알림 규칙(PrometheusRule). 정본은 mafest-monitoring이고 그 main의 루트
+    # kustomization을 직접 렌더한다(mafest-monitoring docs/adr/0001).
+    # main을 따라가므로 이 저장소의 승인 SHA 점검은 대시보드·알림 규칙을 막지 못한다. 관문은 mafest-monitoring의
+    # PR 검사와 main 브랜치 보호다. 수동 Sync 원칙은 그대로라 merge만으로는 운영이 바뀌지 않는다.
+    - repoURL: https://github.com/MAfest-Runtime/mafest-monitoring.git
+      targetRevision: main
+      path: .
   syncPolicy:
     syncOptions:
       # kube-prometheus-stack의 큰 CRD는 client-side apply annotation 한도를 넘는다.

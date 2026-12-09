@@ -18,7 +18,7 @@ MAfest Runtime의 Kubernetes, 네트워크, 스토리지, 배포 선언과 운�
 | 앱 | mafest-web과 mafest-api 각 2 replica. 공개 API 계약 1.6.0. 운영 설정은 [`api-deployment.yaml`](kustomize/base/mafest-app/api-deployment.yaml) |
 | DB | PostgreSQL과 Apache AGE를 CNPG가 관리한다. 인스턴스는 worker1·worker2에 1개씩, Primary는 장애 시 바뀌며 `mafest-db-rw`가 현재 Primary를 가리킨다 |
 | 추론 | namespace `persona-inference`의 vLLM. 모델은 Qwen3-4B-Instruct-2507 공식 FP8 체크포인트, vLLM 0.29, CPU n-gram speculative decoding. 컴파일 캐시는 PVC |
-| 관측 | Prometheus와 Grafana. 대시보드 JSON은 별도 저장소에서 생성한다 |
+| 관측 | Prometheus와 Grafana. 수집 선언은 이 저장소, 대시보드와 알림 규칙 정본은 [mafest-monitoring](https://github.com/MAfest-Runtime/mafest-monitoring) |
 | GitOps | Argo CD. 수동 Sync만 쓴다 |
 
 ## 디렉터리
@@ -29,9 +29,11 @@ MAfest Runtime의 Kubernetes, 네트워크, 스토리지, 배포 선언과 운�
 | `argocd/`, `bootstrap/` | Argo Application 선언, Argo 밖에서 설치하는 Cilium, CNPG Operator, CoreDNS, local-path, Traefik, namespace, 모델 seed |
 | `db/`, `helm/`, `deploy/` | DB 역할·권한 SQL, Helm values, 승인 Sync 기록, 멀티턴 배포 초안(`deploy/mafest-multiturn/drafts/`, 비활성) |
 | `kustomize/base/` | 리소스 정의 |
+| `kustomize/components/serving-profiles/` | vLLM 서빙 프로필(모델 id, revision, 노출 이름, 엔진 인자). 다운로드 Job과 vLLM이 함께 읽는다 |
 | `kustomize/overlays/{prod,exp}/` | 운영 Application과 수동 적용 대상, 실험 overlay(`persona-vllm-bf16`은 롤백용) |
+| `kustomize/overlays/bench/` | 측정용 GPU 노드의 모델 비교 환경과 정답표 평가 Pod(`quality-eval`). 선언만 있고 적용하지 않았다 |
 | `scripts/` | 렌더·정책 검증과 Sync 사전 점검 |
-| `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab 선언, 구성도 |
+| `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab·측정용 GPU 노드(`envs/bench`) 선언, 구성도 |
 
 ## 배포
 
@@ -43,7 +45,7 @@ Sync 전에 `scripts/argo-preflight.sh <app>`으로 승인 SHA와 diff를 확인
 | `cert-manager`, `metallb`, `dcgm-exporter` | Helm chart |
 | `cert-manager-issuers` | `kustomize/overlays/prod/cert-manager-issuers` |
 | `metallb-config` | `kustomize/overlays/prod/metallb-config` |
-| `monitoring-stack` | Helm chart와 `kustomize/overlays/prod/grafana-dashboards` |
+| `monitoring-stack` | Helm chart와 [mafest-monitoring](https://github.com/MAfest-Runtime/mafest-monitoring) main(대시보드, 알림 규칙) |
 | `nvidia-device-plugin` | `kustomize/overlays/prod/nvidia-device-plugin` |
 | `gpu-runtime` | `kustomize/overlays/prod/gpu-runtime` |
 | `public-gateway` | `kustomize/overlays/prod/public-gateway` |
@@ -61,6 +63,7 @@ Argo 밖에서 사람이 `kubectl apply -k`로 적용하는 대상과 이유는 
 | `persona-vllm`, `persona-model-cache`, `persona-model-seed-*` | 모델 로딩과 캐시는 기동 순서와 자원 확인이 필요해 Application을 만들지 않는다 |
 | `persona-inference-netpol` | vLLM 정책은 allow를 먼저, default-deny를 마지막에 적용한다. kubectl은 sync-wave를 읽지 않는다 |
 | `traefik-networkpolicy`, `traefik-observability` | Traefik 본체가 Helm으로 Argo 밖에 설치돼 있어 같은 방식으로 다룬다 |
+| `bench/*` | 모델을 비교할 때만 올리고 지운다. 절차는 `bootstrap/persona-bench/README.md` |
 | `mafest-load`, `exp/persona-vllm-bf16` | 일회성 적재 Job(stage → graph), BF16 비교와 롤백 |
 
 `persona-*` 이름(edge, inference, vllm, model-cache, model-seed)은 이전 이름을 이어 쓰는 리소스다.
@@ -73,13 +76,17 @@ Argo 밖에서 사람이 `kubectl apply -k`로 적용하는 대상과 이유는 
 kubectl kustomize kustomize/overlays/prod/maintenance-page
 sh scripts/validate-public-gateway-manifests.sh && sh scripts/test-public-gateway-manifests.sh
 sh scripts/validate-networkpolicy-manifests.sh && sh scripts/test-networkpolicy-manifests.sh
+sh scripts/validate-serving-profiles.sh && sh scripts/test-serving-profiles.sh
+python3 -B -m unittest discover -s kustomize/base/persona-model-cache/tests
 bash scripts/argo-preflight.sh --self-test
 sh scripts/validate-monitoring-manifests.sh   # Helm chart를 네트워크로 받아 렌더한다
 sh scripts/validate-mem-lab-declarations.sh
+sh scripts/validate-bench-node-declarations.sh
+sh scripts/test-bench-node-declarations.sh    # terraform 필요
 sh scripts/test-mem-lab-negative.sh           # terraform 필요
 ```
 
-mafest 데이터·앱, vLLM, 모델 cache 선언의 검증기는 별도 비공개 저장소에서 관리한다.
+mafest 데이터·앱 선언과 vLLM·모델 cache의 나머지 검증기는 별도 비공개 저장소에서 관리한다.
 검사 성공은 실제 스케줄링과 무중단 배포의 증거가 아니다. Secret 값과 사용자 자료는 Git에 넣지 않는다.
 
 ## 운영 변경 절차

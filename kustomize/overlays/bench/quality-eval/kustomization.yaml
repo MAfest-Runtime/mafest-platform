@@ -1,0 +1,10 @@
+# 정답표 평가 Pod와 그 Pod가 쓰는 세 NetworkPolicy. 측정 회차에만 올리고, 결과를 가져오면 통째로 지운다.
+# 여러 namespace(mafest-app, mafest-data, persona-bench)에 걸치므로 namespace를 덮어쓰지 않고 각 파일에 적는다.
+#
+# **Argo Application을 만들지 않는다.** 평가 Pod는 운영 DB에 접근하므로, 지운 뒤 다음 Sync에서 되살아나면 안 된다.
+# 사용법은 bootstrap/persona-bench/README.md에 있다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - job.yaml
+  - network-policy.yaml

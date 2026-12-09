@@ -1,0 +1,138 @@
+# 정답표 평가 Pod. 운영 API와 같은 이미지·환경 변수·Secret 참조로 앱을 프로세스 안에서 띄워(mafest.tools.llm_eval)
+# 측정용 vLLM의 품질을 잰다. 사람이 kubectl cp로 정답표를 넣고 exec로 실행한 뒤 결과를 가져온다.
+#
+# - 운영 API Deployment 렌더에서 만든 선언이다. 바꾼 것은 이름·label(운영 API Service가 고르지 않게), 대기 명령,
+#   probe·포트 제거, MAFEST_LLM_BASE_URL(측정용 vLLM), MAFEST_LLM_MODEL(기준 프로필 노출 이름)뿐이다.
+#   scripts/validate-serving-profiles.sh가 운영 API 렌더와 비교하므로, 운영 API 설정이 바뀌면 이 파일도 같이 고친다.
+# - 다른 모델을 잴 때는 실행 명령 앞에 MAFEST_LLM_MODEL=bench/<모델>을 붙인다. 평가 도구가 실행 시점의 환경을 읽는다.
+# - 사고 과정 끄기(MAFEST_LLM_SEND_THINKING_OFF)는 앱 기본값이 켜짐이라 모든 모델에 같게 적용된다.
+# - 정답표와 결과는 /tmp(emptyDir)에만 둔다. 정답표 질문을 이 선언, ConfigMap, 이미지, Git, 로그에 넣지 않는다.
+# - 평가는 운영 DB를 읽고, 확인 흐름이 쓰는 세션 저장소에 기록을 남길 수 있다. 정리 방법은 mafest 담당과 정한다.
+# - 운영 API에는 CPU 상한이 없지만 평가는 사람이 띄우는 일회성 작업이라 홈 워커를 독점하지 않게 CPU 1개로 제한한다.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mafest-eval
+  namespace: mafest-app
+  labels:
+    app.kubernetes.io/name: mafest-eval
+    app.kubernetes.io/component: bench-eval
+    app.kubernetes.io/part-of: persona-platform
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 28800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mafest-eval
+        app.kubernetes.io/component: bench-eval
+        app.kubernetes.io/part-of: persona-platform
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - k8s-worker1
+                - k8s-worker2
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: LLM_USE_MOCK
+          value: '0'
+        - name: MAFEST_ENABLE_VECTOR
+          value: '0'
+        - name: MAFEST_LLM_BASE_URL
+          value: http://persona-vllm.persona-bench.svc.cluster.local:8000
+        - name: MAFEST_LLM_MODEL
+          value: bench/qwen3-4b-fp8
+        - name: MAFEST_LLM_TIMEOUT_S
+          value: '60'
+        - name: MAFEST_REQUEST_TIMEOUT_S
+          value: '90'
+        - name: MAFEST_STREAM_PING_S
+          value: '10'
+        - name: MAFEST_READINESS_MODE
+          value: process
+        - name: MAFEST_DEPENDENCY_CHECK_INTERVAL_S
+          value: '15'
+        - name: MAFEST_DEPENDENCY_CHECK_TIMEOUT_S
+          value: '1'
+        - name: MAFEST_SEARCH_WORKERS
+          value: '8'
+        - name: MAFEST_DB_POOL_MAX
+          value: '4'
+        - name: MAFEST_GRAPH_POOL_MAX
+          value: '2'
+        - name: MAFEST_LLM_INTENT
+          value: '1'
+        - name: MAFEST_LLM_STRUCTURED
+          value: '1'
+        - name: MAFEST_LLM_RETRIES
+          value: '0'
+        - name: MAFEST_LLM_SUMMARY
+          value: '1'
+        - name: MAFEST_LLM_SUMMARY_MODE
+          value: values
+        - name: MAFEST_LLM_SUGGEST
+          value: '0'
+        - name: MAFEST_INTENT_STREAM_DRAFT
+          value: '1'
+        - name: MAFEST_SESSION_POOL_MAX
+          value: '2'
+        - name: MAFEST_DATA_BASE_DATE
+          value: '2026-08-21'
+        - name: PGURL
+          valueFrom:
+            secretKeyRef:
+              key: PGURL
+              name: mafest-api-db
+        - name: PGURL_SESSION
+          valueFrom:
+            secretKeyRef:
+              key: PGURL_SESSION
+              name: mafest-api-session
+        - name: MAFEST_SESSION_KEY
+          valueFrom:
+            secretKeyRef:
+              key: MAFEST_SESSION_KEY
+              name: mafest-api-session
+        image: ghcr.io/mafest-runtime/mafest-app@sha256:82cf369a541fff191301f5a60fbd780d21ad152f8419afbecd923a96403664d4
+        imagePullPolicy: IfNotPresent
+        name: eval
+        resources:
+          limits:
+            memory: 1536Mi
+            cpu: '1'
+          requests:
+            cpu: 100m
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsGroup: 10001
+          runAsNonRoot: true
+          runAsUser: 10001
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+        command:
+        - sleep
+        - '28800'
+      imagePullSecrets:
+      - name: mafest-ghcr
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 5
+      volumes:
+      - emptyDir:
+          sizeLimit: 256Mi
+        name: tmp
+      restartPolicy: Never

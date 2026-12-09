@@ -107,7 +107,8 @@ nodeExporter:
 
 # 컨트롤 플레인과 GPU 노드도 host CPU·메모리·디스크 기준선이 있어야 한다. GPU 노드는
 # DCGM GPU 지표와 같은 시각에 비교하기 위해서이고, 컨트롤 플레인은 etcd·API 서버가 도는
-# 노드의 부하를 따로 봐야 하기 때문이다. 두 노드의 전용 taint를 허용하되 hostname을
+# 노드의 부하를 따로 봐야 하기 때문이다. 측정용 GPU 노드(persona-gpu-bench-01)는 부하 생성과 vLLM이
+# 같은 노드를 쓰므로 CPU 포화를 함께 확인하려고 넣었다. 전용 taint를 허용하되 hostname을
 # 명시해 다른 노드에는 퍼지지 않게 한다. DCGM exporter는 별도 Application이 담당한다.
 prometheus-node-exporter:
   resources:
@@ -129,6 +130,7 @@ prometheus-node-exporter:
                   - k8s-worker1
                   - k8s-worker2
                   - persona-gpu-01
+                  - persona-gpu-bench-01
   # tailscaled가 켠 src_valid_mark(1이면 Cilium DNS 프록시 패킷이 조용히 버려진다)가 다시
   # 켜졌는지 기록한다. 지표는 node_sysctl_net_ipv4_conf_all_src_valid_mark. 노드에 파일이나
   # 타이머를 두지 않고 저장소 선언 한 줄로 끝내려고 textfile 대신 sysctl collector를 쓴다.
@@ -145,6 +147,10 @@ prometheus-node-exporter:
     - key: personaruntime.xyz/dedicated
       operator: Equal
       value: gpu-serving
+      effect: NoSchedule
+    - key: personaruntime.xyz/dedicated
+      operator: Equal
+      value: gpu-bench
       effect: NoSchedule
     # 위 hostname에 k8s-cp가 있으므로 control-plane taint도 허용해야 실제로 배치된다.
     # 허용하지 않으면 대상인데도 Pod가 뜨지 않아 k8s-cp의 :9100 대상이 비어 있게 된다.

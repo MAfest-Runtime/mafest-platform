@@ -1,0 +1,30 @@
+# 측정용 vLLM 지표 수집. 운영 PodMonitor와 같은 규약(release label, 포트 이름, 30초 간격)이다.
+#
+# 지표 이름을 vllm:* 에서 bench_vllm:* 으로 바꿔 저장한다. 운영 vLLM 대시보드는 수집 대상 기본값이 전체라,
+# 같은 이름으로 저장하면 운영 패널에 측정 지표가 섞인다. 측정 지표는 측정 대시보드(persona-bench-vllm)에서 본다.
+# Prometheus의 이 수집은 persona-bench의 allow-vllm-metrics 정책이 허용한다.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: persona-vllm-bench
+  labels:
+    release: monitoring-stack
+    app.kubernetes.io/part-of: persona-platform
+spec:
+  namespaceSelector:
+    matchNames:
+      - persona-bench
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: persona-vllm
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      scheme: http
+      interval: 30s
+      scrapeTimeout: 10s
+      metricRelabelings:
+        - sourceLabels: [__name__]
+          regex: vllm:(.*)
+          targetLabel: __name__
+          replacement: bench_vllm:$1

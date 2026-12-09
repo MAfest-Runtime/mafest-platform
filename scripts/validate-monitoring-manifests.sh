@@ -40,6 +40,36 @@ read_chart_field() {
   ' "$app_file" "$1"
 }
 
+# Application 연결: 차트, values ref, 대시보드·알림 규칙 source. 대시보드와 알림 규칙 정본은
+# mafest-monitoring이고 Argo가 그 main을 직접 읽는다(mafest-monitoring docs/adr/0001). 이 저장소에는 사본이 없다.
+ruby -ryaml - "$app_file" <<'RUBY'
+# encoding: utf-8
+Encoding.default_external = Encoding::UTF_8
+app = YAML.load_file(ARGV.fetch(0))
+sources = app.dig("spec", "sources") || []
+raise "[안전] monitoring-stack source는 차트·values ref·mafest-monitoring 세 개여야 한다" unless sources.length == 3
+chart = sources.find { |item| item.key?("chart") } || raise("[안전] 차트 source가 없다")
+values = sources.find { |item| item["ref"] == "values" } || raise("[안전] values ref source가 없다")
+monitoring = sources.find { |item| item["repoURL"] == "https://github.com/MAfest-Runtime/mafest-monitoring.git" } ||
+  raise("[안전] mafest-monitoring source가 없다")
+raise "[안전] 차트 source가 바뀌었다(repoURL·chart·89.2.0·releaseName·valueFiles 보존)" unless
+  chart["repoURL"] == "https://prometheus-community.github.io/helm-charts" && chart["chart"] == "kube-prometheus-stack" &&
+  chart["targetRevision"] == "89.2.0" && chart.dig("helm", "releaseName") == "monitoring-stack" &&
+  chart.dig("helm", "valueFiles") == ["$values/helm/values/monitoring-stack.yaml"]
+# values source는 values 파일만 준다. path가 남으면 이 저장소의 경로를 대시보드로 함께 렌더한다.
+raise "[안전] values ref source는 repoURL·develop·ref만 둔다" unless
+  values == { "repoURL" => "https://github.com/MAfest-Runtime/mafest-platform.git", "targetRevision" => "develop", "ref" => "values" }
+# main을 따라간다. main에 merge한 대시보드·알림 규칙이 다음 수동 Sync 때 운영에 들어가며, 그 관문은
+# mafest-monitoring의 PR 검사와 브랜치 보호다.
+raise "[안전] mafest-monitoring source는 main의 루트 kustomization만 읽는다" unless
+  monitoring == { "repoURL" => "https://github.com/MAfest-Runtime/mafest-monitoring.git", "targetRevision" => "main", "path" => "." }
+sync = app.dig("spec", "syncPolicy") || {}
+raise "[안전] monitoring-stack에 자동 Sync를 켜지 않는다(수동 Sync 원칙)" if sync.key?("automated")
+raise "[안전] ServerSideApply=true를 유지한다(큰 CRD·큰 ConfigMap)" unless (sync["syncOptions"] || []).include?("ServerSideApply=true")
+raise "[안전] monitoring-stack에 finalizer를 두지 않는다" if app.dig("metadata", "finalizers")
+raise "[안전] 대상 namespace는 monitoring이다" unless app.dig("spec", "destination", "namespace") == "monitoring"
+RUBY
+
 chart_repo=$(read_chart_field repoURL)
 chart_name=$(read_chart_field chart)
 chart_version=$(read_chart_field targetRevision)
@@ -162,18 +192,19 @@ end
 
 # 7. 컨트롤 플레인과 GPU 노드도 node-exporter 기준선에 포함한다. DCGM의 GPU 지표만 보면
 #    host CPU·메모리·디스크 병목을 구분할 수 없기 때문이다. 반대로 affinity를 풀어 모든 노드에 자동 배치하지
-#    않는다 — 이 클러스터는 명시한 네 노드만 관측 대상으로 둔다.
+#    않는다 — 이 클러스터는 명시한 다섯 노드만 관측 대상으로 둔다. 측정용 GPU 노드는 켜져 있을 때만 대상이 생긴다.
 node_exporter = resource(resources, "DaemonSet", "#{release_name}-prometheus-node-exporter")
 node_exporter_pod = node_exporter.dig("spec", "template", "spec") ||
   raise("[안전] node-exporter DaemonSet Pod spec이 없다")
 hostnames = node_exporter_pod.dig("affinity", "nodeAffinity",
   "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms", 0,
   "matchExpressions", 0, "values")
-unless hostnames == ["k8s-cp", "k8s-worker1", "k8s-worker2", "persona-gpu-01"]
+unless hostnames == ["k8s-cp", "k8s-worker1", "k8s-worker2", "persona-gpu-01", "persona-gpu-bench-01"]
   raise "[기준선] node-exporter 대상 hostname이 다르다: #{hostnames.inspect}"
 end
 expected_gpu_toleration = { "key" => "personaruntime.xyz/dedicated", "operator" => "Equal",
                             "value" => "gpu-serving", "effect" => "NoSchedule" }
+expected_bench_toleration = expected_gpu_toleration.merge("value" => "gpu-bench")
 expected_control_plane_toleration = { "key" => "node-role.kubernetes.io/control-plane",
                                       "operator" => "Exists", "effect" => "NoSchedule" }
 # 대상 hostname에 k8s-cp가 있으면 control-plane taint를 허용해야 한다. 대상으로 지정하고도
@@ -182,10 +213,10 @@ if hostnames.include?("k8s-cp") &&
    !(node_exporter_pod["tolerations"] || []).include?(expected_control_plane_toleration)
   raise "[기준선] node-exporter 대상에 k8s-cp가 있는데 control-plane taint를 허용하지 않는다"
 end
-# 허용 범위는 이 두 taint뿐이다. 다른 taint까지 넓히면 안 된다.
-unless node_exporter_pod["tolerations"] == [expected_gpu_toleration,
+# 허용 범위는 이 세 taint뿐이다. 다른 taint까지 넓히면 안 된다.
+unless node_exporter_pod["tolerations"] == [expected_gpu_toleration, expected_bench_toleration,
                                             expected_control_plane_toleration]
-  raise "[안전] node-exporter taint 허용 범위(GPU, control-plane)가 다르다"
+  raise "[안전] node-exporter taint 허용 범위(운영 GPU, 측정용 GPU, control-plane)가 다르다"
 end
 
 # 8. src_valid_mark 수집 인자와 기존 filesystem 제외 인자가 함께 있어야 한다. extraArgs는 목록이라

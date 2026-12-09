@@ -83,10 +83,14 @@ runtime_class = resource(runtime, "RuntimeClass", "nvidia")
 raise "[안전] RuntimeClass/nvidia handler가 nvidia가 아니다" unless runtime_class["handler"] == "nvidia"
 raise "[안전] RuntimeClass/nvidia GPU 노드 선택자가 다르다" unless
   runtime_class.dig("scheduling", "nodeSelector") == { "personaruntime.xyz/node-pool" => "gpu" }
-expected_toleration = [{ "key" => "personaruntime.xyz/dedicated", "operator" => "Equal",
-                         "value" => "gpu-serving", "effect" => "NoSchedule" }]
+serving_toleration = { "key" => "personaruntime.xyz/dedicated", "operator" => "Equal",
+                       "value" => "gpu-serving", "effect" => "NoSchedule" }
+# RuntimeClass는 이 class를 쓰는 모든 Pod에 toleration을 더한다. 측정 taint까지 넣으면 운영 vLLM이
+# 측정용 노드로 갈 수 있으므로 운영 taint 하나만 둔다.
 raise "[안전] RuntimeClass/nvidia taint 허용 범위가 다르다" unless
-  runtime_class.dig("scheduling", "tolerations") == expected_toleration
+  runtime_class.dig("scheduling", "tolerations") == [serving_toleration]
+# GPU 노드마다 하나씩 떠야 하는 DaemonSet은 운영 GPU와 측정용 GPU의 taint를 모두 허용한다.
+expected_toleration = [serving_toleration, serving_toleration.merge("value" => "gpu-bench")]
 
 # Device plugin은 host driver를 직접 검사해 kubelet에 nvidia.com/gpu capacity를 등록한다.
 # GPU Operator·time-slicing·자동 Feature Discovery를 섞지 않고, 한 GPU 노드에 하나만

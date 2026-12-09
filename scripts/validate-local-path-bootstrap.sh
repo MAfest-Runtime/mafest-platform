@@ -16,7 +16,7 @@ configmap_path, storageclass_path = ARGV
 
 # 볼륨을 만들어도 되는 노드와 그 경로. 여기 없는 노드(control-plane 등)는 provisioning이
 # 실패해야 한다 — nodeSelector를 빠뜨린 PVC가 엉뚱한 디스크에 생기지 않게 하는 안전장치다.
-ALLOWED_NODES = %w[k8s-worker1 k8s-worker2 persona-gpu-01].freeze
+ALLOWED_NODES = %w[k8s-worker1 k8s-worker2 persona-gpu-01 persona-gpu-bench-01].freeze
 VOLUME_ROOT = ["/opt/local-path-provisioner"].freeze
 DEFAULT_PATH_KEY = "DEFAULT_PATH_FOR_NON_LISTED_NODES"
 # README가 "반드시 유지"라고 한 setup 줄. 낮추면 non-root 컨테이너(CNPG 등)가 볼륨에 쓰지 못한다.

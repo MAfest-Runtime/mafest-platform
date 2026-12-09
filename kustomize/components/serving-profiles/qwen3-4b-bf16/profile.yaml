@@ -1,0 +1,19 @@
+# BF16 비교·되돌리기 프로필: FP8 + n-gram으로 바꾸기 전 운영 설정과 같다(추측 디코딩 없음).
+# 각 인자를 고른 이유는 ../qwen3-4b-fp8/profile.yaml에 있다.
+apiVersion: personaruntime.xyz/v1alpha1
+kind: ServingProfile
+metadata:
+  name: serving-profile
+  annotations:
+    # 렌더할 때만 읽는 값이다. CRD가 없으므로 클러스터로 내보내지 않는다.
+    config.kubernetes.io/local-config: "true"
+spec:
+  modelId: Qwen/Qwen3-4B-Instruct-2507
+  revision: cdbee75f17c01a7cc42f958dc650907174af0554
+  # mafest API의 MAFEST_LLM_MODEL과 같아야 한다. 다르면 vLLM이 404를 돌려준다.
+  servedModelName: Qwen/Qwen3-4B-Instruct-2507
+  engineArgs:
+    - --max-model-len
+    - "16384"
+    - --attention-backend
+    - FLASHINFER

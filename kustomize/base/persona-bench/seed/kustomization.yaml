@@ -1,0 +1,29 @@
+# 측정용 모델 seed Job. 운영과 같은 다운로드·대조 절차를 persona-bench의 모델 볼륨에 실행한다.
+# 모델과 Job 이름은 overlays/bench/seed-<모델>이 정한다. Namespace와 PVC는 overlays/bench/environment가
+# 소유하므로 여기서는 뺀다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: persona-bench
+resources:
+  - ../../persona-model-cache
+components:
+  - ../../../components/bench-node
+patches:
+  - target:
+      kind: Namespace
+      name: persona-inference
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: persona-inference
+  - target:
+      kind: PersistentVolumeClaim
+      name: persona-vllm-model-cache
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: persona-vllm-model-cache

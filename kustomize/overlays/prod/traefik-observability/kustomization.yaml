@@ -6,4 +6,4 @@ kind: Kustomization
 namespace: traefik
 resources:
   - ../../../base/observability/traefik
-  - ../../../base/observability/alerts
+# 알림 규칙(PrometheusRule gate4-alerts)은 mafest-monitoring으로 옮겼다. monitoring-stack Argo Application이 배포한다.

@@ -3,7 +3,7 @@ kind: Kustomization
 # FP8-B(운영 vLLM이 읽는 체크포인트) 모델 seed: Qwen/Qwen3-4B-Instruct-2507-FP8 @ 8591804를 기존 모델 cache PVC에 받는다.
 #
 # 모델별 seed overlay의 기준 모양이다. 다른 모델(예: INT4 AWQ)은 이 디렉터리를 복사해 아래
-# 이름·MODEL_ID·MODEL_REVISION·label만 바꾸면 된다.
+# Job 이름·label과 components의 프로필만 바꾸면 된다.
 #
 # **이 overlay를 가리키는 Argo Application이 없다.** 사람이 control-plane에서 `kubectl apply -k`로
 # 적용한다(절차는 bootstrap/persona-model-seed/README.md). 다운로드 호스트를 관측해 채우기 전에는
@@ -18,6 +18,9 @@ kind: Kustomization
 namespace: persona-inference
 resources:
   - ../../../base/persona-model-cache
+# 운영 vLLM과 같은 프로필이다. 받을 모델과 revision이 여기서 정해진다.
+components:
+  - ../../../components/serving-profiles/qwen3-4b-fp8
 patches:
   - target:
       kind: Namespace
@@ -37,7 +40,7 @@ patches:
       kind: PersistentVolumeClaim
       metadata:
         name: persona-vllm-model-cache
-  # 모델과 revision만 바꾼다. Pod label app.kubernetes.io/name은 base 그대로 둔다 — 기존
+  # 모델별 label과 시간 상한을 붙인다. Pod label app.kubernetes.io/name은 base 그대로 둔다 — 기존
   # allow-model-seed-dns와 앞으로의 FQDN 정책이 이 label로 seed Pod를 고른다. Job을 구분하는
   # label은 persona.runtime/model로 따로 붙인다.
   - target:
@@ -58,14 +61,6 @@ patches:
           metadata:
             labels:
               persona.runtime/model: qwen3-4b-instruct-2507-fp8
-          spec:
-            containers:
-              - name: seed
-                env:
-                  - name: MODEL_ID
-                    value: Qwen/Qwen3-4B-Instruct-2507-FP8
-                  - name: MODEL_REVISION
-                    value: 8591804019c8b22094c3b5b4454e0edc05dffc98
   - target:
       kind: Job
       name: persona-vllm-model-seed

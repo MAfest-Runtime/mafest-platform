@@ -1,0 +1,9 @@
+# 측정용 vLLM에 요청을 보내는 부하 생성 Pod. 측정할 때만 올리고 결과를 가져온 뒤 지운다.
+# 사용법은 bootstrap/persona-bench/README.md에 있다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: persona-bench
+resources:
+  - job.yaml
+components:
+  - ../../../components/bench-node

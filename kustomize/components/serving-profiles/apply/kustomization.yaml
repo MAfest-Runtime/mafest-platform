@@ -1,0 +1,56 @@
+# ServingProfile의 네 값을 vLLM Deployment와 모델 seed Job에 넣는다. 다운로드와 서빙이 같은 프로필을
+# 읽으므로 모델을 바꿀 때 두 선언을 따로 고치지 않는다.
+#
+# overlay는 이 디렉터리가 아니라 프로필 디렉터리(../qwen3-4b-fp8 등)를 components에 적는다. overlay에 없는
+# 대상(예: seed overlay의 Deployment)은 건너뛴다.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+replacements:
+  - source:
+      kind: ServingProfile
+      fieldPath: spec.modelId
+    targets:
+      - select:
+          kind: Deployment
+          name: persona-vllm
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=verify-model-cache].env.[name=MODEL_ID].value
+          - spec.template.spec.containers.[name=vllm].env.[name=MODEL_ID].value
+      - select:
+          kind: Job
+          name: persona-vllm-model-seed
+        fieldPaths:
+          - spec.template.spec.containers.[name=seed].env.[name=MODEL_ID].value
+  - source:
+      kind: ServingProfile
+      fieldPath: spec.revision
+    targets:
+      - select:
+          kind: Deployment
+          name: persona-vllm
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=verify-model-cache].env.[name=MODEL_REVISION].value
+          - spec.template.spec.containers.[name=vllm].env.[name=MODEL_REVISION].value
+      - select:
+          kind: Job
+          name: persona-vllm-model-seed
+        fieldPaths:
+          - spec.template.spec.containers.[name=seed].env.[name=MODEL_REVISION].value
+  - source:
+      kind: ServingProfile
+      fieldPath: spec.servedModelName
+    targets:
+      - select:
+          kind: Deployment
+          name: persona-vllm
+        fieldPaths:
+          - spec.template.spec.containers.[name=vllm].env.[name=SERVED_MODEL_NAME].value
+  - source:
+      kind: ServingProfile
+      fieldPath: spec.engineArgs
+    targets:
+      - select:
+          kind: Deployment
+          name: persona-vllm
+        fieldPaths:
+          - spec.template.spec.containers.[name=vllm].args

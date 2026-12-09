@@ -1,0 +1,29 @@
+# 측정 프로필(1차 비교 후보): Qwen/Qwen3.5-4B
+# 같은 크기의 새 세대 Qwen. 파일 합계 약 8.7GiB(BF16).
+# - generation_config.json이 없다. --generation-config vllm이라 sampling 기본값은 다른 모델과 같다.
+# - 이미지·영상 입력을 받는 구조라 vLLM이 vision 부분도 메모리에 올린다. 기동이 메모리 부족으로 실패하면
+#   이 프로필에만 이미지 입력을 끄는 인자를 더하고 결과에 기록한다.
+# - linear attention을 섞은 구조다. 2차의 n-gram 호환은 따로 확인한다.
+# 엔진 인자는 1차 비교 기준(../bench-qwen3-4b-fp8)과 같아야 한다. scripts/validate-serving-profiles.sh가 확인한다.
+# 2026-12-09 Hugging Face API로 revision, 공개 여부(접근 승인 불필요), 필수 파일을 확인했다.
+apiVersion: personaruntime.xyz/v1alpha1
+kind: ServingProfile
+metadata:
+  name: serving-profile
+  annotations:
+    # 렌더할 때만 읽는 값이다. CRD가 없으므로 클러스터로 내보내지 않는다.
+    config.kubernetes.io/local-config: "true"
+spec:
+  modelId: Qwen/Qwen3.5-4B
+  revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+  servedModelName: bench/qwen35-4b
+  # GPU 메모리 비율은 운영처럼 적지 않고 vLLM 기본값을 쓴다.
+  engineArgs:
+    - --max-model-len
+    - "16384"
+    - --attention-backend
+    - FLASHINFER
+    # 요청에 없는 sampling 값을 모델 저장소의 generation_config.json 대신 vLLM 기본값으로 통일한다.
+    # 저장소마다 top_k 등이 다르거나 파일이 없어, 그대로 두면 모델 차이와 섞인다.
+    - --generation-config
+    - vllm

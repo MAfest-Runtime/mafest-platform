@@ -1,0 +1,21 @@
+# 측정용 모델 볼륨. 첫 seed Job이 배치된 측정용 GPU 노드의 로컬 디스크에 생기고 그 노드에 고정된다.
+# vLLM 선언이 이 이름으로 찾으므로 운영과 이름이 같다. namespace가 달라 실제 볼륨은 따로다.
+#
+# local-path는 Retain이다. PVC나 namespace를 지워도 PV와 노드 디스크의 파일은 남는다.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: persona-vllm-model-cache
+  labels:
+    app.kubernetes.io/name: persona-vllm
+    app.kubernetes.io/component: model-cache
+    app.kubernetes.io/part-of: persona-platform
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      # 1차 비교 모델 다섯 개가 약 34GiB다. 나중에 늘릴 수 없으므로 컴파일 cache까지 여유를 둔다.
+      # local-path는 이 값을 강제하지 않는다. 실제 상한은 노드 디스크(100GiB)다.
+      storage: 60Gi

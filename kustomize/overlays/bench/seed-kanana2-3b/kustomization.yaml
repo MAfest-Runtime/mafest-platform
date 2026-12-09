@@ -1,0 +1,16 @@
+# 1차 비교 후보 kakaocorp/kanana-2-3b-instruct를 측정용 모델 볼륨에 받는다. serving-kanana2-3b과 같은 프로필을 읽는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../base/persona-bench/seed
+components:
+  - ../../../components/serving-profiles/bench-kanana2-3b
+patches:
+  # Job은 불변이라 모델마다 이름이 달라야 한다.
+  - target:
+      kind: Job
+      name: persona-vllm-model-seed
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: persona-vllm-model-seed-kanana2-3b
