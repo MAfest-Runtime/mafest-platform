@@ -139,6 +139,18 @@ end
 raise "측정 프로필의 노출 이름이 서로 겹치거나 운영과 같다" unless
   (served_names.values_at(*bench_profiles) + [api_model]).uniq.length == bench_profiles.length + 1
 
+# 1차 비교는 모델만 바꾼다. 엔진 인자가 다르면 결과 차이가 모델 때문인지 설정 때문인지 알 수 없다.
+# 모델 하나가 이 조건으로 기동하지 못해 인자를 바꿀 때는 그 사실을 결과에 남기고 이 검사도 함께 고친다.
+first_stage_args = bench_profiles.to_h do |profile|
+  vllm = container(find_resource("#{render_dir}/#{profile}-serving.yaml", "Deployment").dig("spec", "template", "spec"),
+                   "containers", "vllm")
+  [profile, vllm.fetch("args")]
+end
+unless first_stage_args.values.uniq.length <= 1
+  raise "측정 프로필의 엔진 인자가 서로 다르다: #{first_stage_args.map { |profile, args| "#{profile}=#{args}" }.join(' / ')}"
+end
+raise "1차 비교 프로필은 n-gram 추측 디코딩을 끈다" if first_stage_args.values.flatten.include?("--speculative-config")
+
 production_image = container(find_resource("#{render_dir}/fp8-serving.yaml", "Deployment").dig("spec", "template", "spec"),
                              "containers", "vllm").fetch("image")
 bench_profiles.each do |profile|

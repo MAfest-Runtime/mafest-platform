@@ -1,0 +1,27 @@
+# 측정 프로필(1차 비교 후보): google/gemma-4-12B-it-qat-w4a16-ct
+# 모델이 커지면 품질이 얼마나 오르는지 보는 후보. 가중치 4bit(compressed-tensors W4A16), 파일 합계 약 9.6GiB.
+# - 이미지 입력을 받는 구조다. 메모리 부족으로 기동하지 못하면 위 Qwen3.5와 같은 방식으로 다룬다.
+# - FLASHINFER가 이 구조를 지원하지 않으면 이 프로필만 기본 백엔드로 바꾸고 결과에 기록한다.
+# 엔진 인자는 1차 비교 기준(../bench-qwen3-4b-fp8)과 같아야 한다. scripts/validate-serving-profiles.sh가 확인한다.
+# 2026-12-09 Hugging Face API로 revision, 공개 여부(접근 승인 불필요), 필수 파일을 확인했다.
+apiVersion: personaruntime.xyz/v1alpha1
+kind: ServingProfile
+metadata:
+  name: serving-profile
+  annotations:
+    # 렌더할 때만 읽는 값이다. CRD가 없으므로 클러스터로 내보내지 않는다.
+    config.kubernetes.io/local-config: "true"
+spec:
+  modelId: google/gemma-4-12B-it-qat-w4a16-ct
+  revision: 1d2c2d7f2466070e69d6fb3fd5ce9a7d75f2f6ee
+  servedModelName: bench/gemma4-12b-qat
+  # GPU 메모리 비율은 운영처럼 적지 않고 vLLM 기본값을 쓴다.
+  engineArgs:
+    - --max-model-len
+    - "16384"
+    - --attention-backend
+    - FLASHINFER
+    # 요청에 없는 sampling 값을 모델 저장소의 generation_config.json 대신 vLLM 기본값으로 통일한다.
+    # 저장소마다 top_k 등이 다르거나 파일이 없어, 그대로 두면 모델 차이와 섞인다.
+    - --generation-config
+    - vllm

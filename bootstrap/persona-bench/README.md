@@ -90,6 +90,34 @@ kubectl --context $CTX get node $NODE -o jsonpath='{.spec.taints}{"\n"}{.status.
 sh scripts/validate-serving-profiles.sh
 ```
 
+## 1차 비교 모델
+
+모든 프로필이 같은 엔진 인자(문맥 16,384토큰, FLASHINFER, n-gram 끔, `--generation-config vllm`)를 쓴다.
+아래 `MODEL` 값으로 seed와 serving overlay를 고른다. revision과 접근 조건은 2026-12-09 Hugging Face API로 확인했다.
+
+| `MODEL` | 모델 | 파일 합계 | 노출 이름 | 참고 |
+| --- | --- | ---: | --- | --- |
+| `qwen3-4b-fp8` | Qwen3-4B-Instruct-2507 FP8 | 4.8GiB | `bench/qwen3-4b-fp8` | 비교 기준, 운영과 같은 체크포인트 |
+| `qwen35-4b` | Qwen3.5-4B | 8.7GiB | `bench/qwen35-4b` | `generation_config.json` 없음, 이미지 입력 구조 |
+| `gemma4-12b-qat` | Gemma 4 12B QAT W4A16 | 9.6GiB | `bench/gemma4-12b-qat` | 4bit, 이미지 입력 구조 |
+| `kanana2-3b` | Kanana 2 3B Instruct | 6.5GiB | `bench/kanana2-3b` | 전용 라이선스("Powered by Kanana" 표시, 일부 상업 이용 별도 계약) |
+| `midm2-mini` | Midm 2.0 Mini Instruct | 4.3GiB | `bench/midm2-mini` | MIT |
+
+- 다섯 모델 모두 고정한 vLLM 0.29.0이 지원하는 구조이고 `--trust-remote-code`가 필요 없다. 실제 기동은 확인하지 않았다.
+- 정밀도는 각 저장소의 가중치를 따른다(FP8, BF16, 4bit). 결과에 함께 적는다.
+- 한 모델이 이 조건으로 기동하지 못하면(메모리 부족, attention 백엔드 미지원) 그 프로필만 바꾸고, 바꾼 이유를
+  결과에 남긴다. `scripts/validate-serving-profiles.sh`의 같은 인자 검사도 함께 고친다.
+
+**용량.** 다섯 모델 합계는 약 34GiB이고 컴파일 cache가 조금 더해진다. 모델 볼륨 요청은 60Gi다. 노드 디스크
+100GiB에는 OS와 vLLM 이미지(압축본과 풀린 본을 함께 저장)도 들어간다. kubelet은 디스크 사용률이 기본 85%를 넘으면
+이미지를 지우기 시작하므로, 각 seed 전에 아래로 남은 공간을 본다.
+
+```bash
+kubectl --context $CTX -n persona-bench exec deploy/persona-vllm -c vllm -- df -h /models
+```
+
+vLLM이 떠 있지 않으면 `df`를 볼 Pod가 없다. 그때는 GPU host에서 `df -h /opt/local-path-provisioner`로 본다.
+
 ## 1) 환경 준비
 
 ```bash
@@ -110,7 +138,7 @@ kubectl --context $CTX -n persona-bench get job persona-vllm-model-seed-$MODEL
 
 Job이 `Complete`가 된 뒤에만 다음 단계로 간다. 실패한 Job은 자동으로 다시 시도하지 않는다.
 
-외부 호스트는 운영에서 확인한 세 곳만 열려 있다. 다른 호스트 때문에 막히면 추측해서 열지 않고
+외부 호스트는 운영에서 확인한 세 곳만 열려 있다. 다른 모델 저장소가 다른 CDN 호스트를 쓸 수 있다. 다른 호스트 때문에 막히면 추측해서 열지 않고
 [기존 관측 절차](../persona-model-seed/README.md)의 2)~6)을 따른다. 그 문서의 명령에서 다음을 바꾼다.
 
 - namespace `persona-inference` → `persona-bench`, 노드 `persona-gpu-01` → `persona-gpu-bench-01`

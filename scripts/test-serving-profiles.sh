@@ -37,6 +37,15 @@ sed '/op: add/,/value: bench/d' "$test_dir/bench-node.orig" >"$bench_node"
 assert_detected "측정 Pod의 역할 label 누락" "다른 용도의 GPU 노드에 배치될 수 있다"
 cp "$test_dir/bench-node.orig" "$bench_node"
 
+# ── 1차 비교 프로필의 엔진 인자 차이 ─────────────────────────────────────────
+# 한 모델만 다른 인자를 쓰면 모델 차이와 설정 차이가 섞인다.
+candidate=$(ls -d "$test_dir"/kustomize/components/serving-profiles/bench-* | grep -v 'bench-qwen3-4b-fp8$' | head -n 1)
+[ -n "$candidate" ] || { echo "비교할 측정 프로필이 없다" >&2; exit 1; }
+cp "$candidate/profile.yaml" "$test_dir/profile.orig"
+sed 's/- FLASHINFER/- FLASH_ATTN/' "$test_dir/profile.orig" >"$candidate/profile.yaml"
+assert_detected "측정 프로필 하나의 엔진 인자 변경" "엔진 인자가 서로 다르다"
+cp "$test_dir/profile.orig" "$candidate/profile.yaml"
+
 # ── 다운로드와 서빙의 revision 불일치 ────────────────────────────────────────
 # 프로필을 거치지 않고 다운로드 Job의 revision만 덮어쓴 상황이다.
 cat >>"$test_dir/kustomize/overlays/prod/persona-model-seed-qwen3-4b-fp8/kustomization.yaml" <<'YAML'
