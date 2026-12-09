@@ -33,7 +33,7 @@ MAfest Runtime의 Kubernetes, 네트워크, 스토리지, 배포 선언과 운�
 | `kustomize/overlays/{prod,exp}/` | 운영 Application과 수동 적용 대상, 실험 overlay(`persona-vllm-bf16`은 롤백용) |
 | `kustomize/overlays/bench/` | 측정용 GPU 노드의 모델 비교 환경. 선언만 있고 적용하지 않았다 |
 | `scripts/` | 렌더·정책 검증과 Sync 사전 점검 |
-| `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab 선언, 구성도 |
+| `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab·측정용 GPU 노드(`envs/bench`) 선언, 구성도 |
 
 ## 배포
 
@@ -81,6 +81,8 @@ python3 -B -m unittest discover -s kustomize/base/persona-model-cache/tests
 bash scripts/argo-preflight.sh --self-test
 sh scripts/validate-monitoring-manifests.sh   # Helm chart를 네트워크로 받아 렌더한다
 sh scripts/validate-mem-lab-declarations.sh
+sh scripts/validate-bench-node-declarations.sh
+sh scripts/test-bench-node-declarations.sh    # terraform 필요
 sh scripts/test-mem-lab-negative.sh           # terraform 필요
 ```
 

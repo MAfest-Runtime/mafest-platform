@@ -1,0 +1,85 @@
+---
+# 측정용 GPU 노드(persona-gpu-bench-01)를 부팅 후 정해진 시간이 지나면 끈다. 끄는 것을 잊어도 GPU
+# 시간당 요금이 계속 나가지 않게 하는 안전장치다.
+#
+# - 게스트 OS를 끄면 Terraform의 instance_initiated_shutdown_behavior=stop에 따라 인스턴스가 **중지**된다.
+#   디스크(gp3)와 받아 둔 모델은 남고 디스크 요금은 계속 나간다. 완전히 지우는 것은 terraform destroy다.
+# - 타이머는 부팅 시각 기준(OnBootSec)이다. driver 설치나 수동 재부팅 뒤에도 다시 예약되고, 그때부터
+#   시간을 다시 센다.
+# - 운영 GPU 노드에는 적용하지 않는다. 대상 그룹 bench_gpu_nodes는 측정용 inventory에만 있다.
+#
+# 실행: ansible-playbook -i <측정용 inventory> playbooks/50-bench-auto-stop.yml [-e bench_auto_stop_hours=6]
+- name: Schedule automatic stop for the bench GPU node
+  hosts: bench_gpu_nodes
+  gather_facts: true
+  become: true
+  any_errors_fatal: true
+
+  vars:
+    bench_auto_stop_hours: 8
+
+  tasks:
+    - name: 자동 종료 시간이 1~24시간인지 확인
+      ansible.builtin.assert:
+        that:
+          - bench_auto_stop_hours | int == bench_auto_stop_hours | float
+          - bench_auto_stop_hours | int >= 1
+          - bench_auto_stop_hours | int <= 24
+        fail_msg: "bench_auto_stop_hours는 1~24 사이의 정수 시간이다."
+
+    # 시간을 바꾸면 타이머를 다시 시작한다. OnBootSec는 부팅 시각 기준이라, 이미 지난 시간으로 줄이면 그 즉시
+    # 노드가 꺼진다. 측정 중 갑자기 꺼지지 않도록 지금보다 최소 10분 뒤인 값만 받는다.
+    - name: 자동 종료 시각이 아직 지나지 않았는지 확인
+      ansible.builtin.assert:
+        that:
+          - (bench_auto_stop_hours | int) * 3600 > ansible_facts.uptime_seconds + 600
+        fail_msg: >-
+          부팅 후 {{ (ansible_facts.uptime_seconds / 3600) | round(1) }}시간이 지났다.
+          {{ bench_auto_stop_hours }}시간으로 바꾸면 곧바로 꺼진다. 더 큰 값을 쓴다.
+
+    - name: 종료를 실행할 service 작성
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/persona-bench-auto-stop.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Stop the persona bench GPU node to cap hourly GPU cost
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/systemctl poweroff
+      notify: Restart auto-stop timer
+
+    - name: 부팅 기준 타이머 작성
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/persona-bench-auto-stop.timer
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Stop the persona bench GPU node {{ bench_auto_stop_hours }}h after boot
+
+          [Timer]
+          OnBootSec={{ bench_auto_stop_hours }}h
+          AccuracySec=1min
+
+          [Install]
+          WantedBy=timers.target
+      notify: Restart auto-stop timer
+
+    - name: 타이머를 부팅 때마다 켜지게 등록
+      ansible.builtin.systemd_service:
+        name: persona-bench-auto-stop.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Restart auto-stop timer
+      ansible.builtin.systemd_service:
+        name: persona-bench-auto-stop.timer
+        state: restarted
+        daemon_reload: true

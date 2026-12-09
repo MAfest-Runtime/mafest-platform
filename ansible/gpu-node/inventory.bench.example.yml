@@ -1,0 +1,15 @@
+# 측정용 GPU 노드 inventory 예시. 합성 값이며 실제 IP, 키 경로, Tailnet 주소, 토큰을 Git에 넣지 않는다.
+#
+# 같은 host를 두 그룹에 둔다.
+# - gpu_nodes: 00~40 playbook을 운영 GPU 노드와 똑같이 적용한다.
+# - bench_gpu_nodes: 50-bench-auto-stop만 이 그룹을 대상으로 한다. 운영 inventory에는 이 그룹을 만들지 않는다.
+all:
+  children:
+    gpu_nodes:
+      hosts:
+        persona-gpu-bench-01:
+          ansible_host: 203.0.113.20
+          ansible_user: ubuntu
+    bench_gpu_nodes:
+      hosts:
+        persona-gpu-bench-01: {}

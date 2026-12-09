@@ -13,7 +13,8 @@
 | GPU | `nvidia.com/gpu` 1장이 할당 가능 |
 | 볼륨 | local-path가 이 노드에 볼륨을 만들 수 있음 |
 
-하나라도 빠지면 Pod가 Pending에 머문다. 노드를 만드는 Terraform과 host 준비는 별도 절차다.
+하나라도 빠지면 Pod가 Pending에 머문다. 노드 생성, host 준비, 자동 종료, 노드 삭제는
+[측정용 노드 Terraform 안내](../../terraform/envs/bench/README.md)를 따른다.
 
 ## 0) 측정용 노드를 받기 전에 반영할 선언
 
