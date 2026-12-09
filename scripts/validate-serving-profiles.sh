@@ -35,7 +35,7 @@ done
 
 # 프로필 이름에는 공백이 없으므로 bench_profiles를 나눠 넘긴다.
 # shellcheck disable=SC2086
-ruby -ryaml -rjson - "$render_dir" "$repo_dir/argocd" $bench_profiles <<'RUBY'
+ruby -ryaml -rjson -rdigest - "$render_dir" "$repo_dir/argocd" $bench_profiles <<'RUBY'
 # encoding: utf-8
 Encoding.default_external = Encoding::UTF_8
 render_dir, argocd_dir, *bench_profiles = ARGV
@@ -255,6 +255,13 @@ renames = endpoint.fetch("metricRelabelings", []).select { |item| item["targetLa
 raise "측정용 vLLM 지표 이름을 bench_vllm:로 바꾸지 않는다" unless renames.any? do |item|
   item["sourceLabels"] == ["__name__"] && item["regex"] == "vllm:(.*)" && item["replacement"] == "bench_vllm:$1"
 end
+
+# 측정 대시보드는 mafest-monitoring 정본의 사본이다. 직접 고치면 정본과 갈라지므로 기록한 해시와 같아야 한다.
+copy_dir = File.join(argocd_dir, "..", "kustomize", "overlays", "bench", "environment")
+recorded = File.readlines(File.join(copy_dir, "SOURCE.sha256"), chomp: true).to_h { |line| line.split("  ", 2).reverse }
+raise "측정 대시보드 사본 목록(SOURCE.sha256)은 bench-vllm.json 하나다" unless recorded.keys == ["bench-vllm.json"]
+raise "측정 대시보드 사본이 SOURCE.sha256과 다르다. mafest-monitoring에서 다시 내보낸다" unless
+  Digest::SHA256.file(File.join(copy_dir, "bench-vllm.json")).hexdigest == recorded["bench-vllm.json"]
 
 dashboard_map = environment.find { |item| item["kind"] == "ConfigMap" && item.dig("metadata", "labels", "grafana_dashboard") == "1" } ||
   raise("측정 대시보드 ConfigMap이 없다")

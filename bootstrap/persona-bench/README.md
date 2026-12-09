@@ -211,7 +211,8 @@ kubectl --context $CTX -n persona-bench cp ${LOAD#pod/}:/tmp/results ./bench-res
 mafest 담당이 정한다(platform은 이 Pod와 접근 경로만 제공한다). 녹화 요청에는 질문 원문이 들어 있으므로 Pod의 `/tmp`에만
 복사하고, 결과를 가져온 뒤 Pod와 함께 지운다. 선언, ConfigMap, 이미지, Git, 로그에 넣지 않는다.
 
-**지표.** Grafana의 "측정용 vLLM (모델 비교)" 대시보드(UID `persona-bench-vllm`)에서 본다. 측정용 vLLM 지표는 수집할 때
+**지표.** Grafana의 "측정용 vLLM (모델 비교)" 대시보드(UID `persona-bench-vllm`)에서 본다. 정본은 mafest-monitoring이고
+`kustomize/overlays/bench/environment/bench-vllm.json`은 그 사본이다(직접 고치지 않는다). 측정용 vLLM 지표는 수집할 때
 이름이 `bench_vllm:*`로 바뀌어 운영 vLLM 대시보드에 섞이지 않는다. GPU 지표는 기존 GPU 대시보드에서 측정용 노드의
 instance를 골라 본다. GPU 대시보드의 instance 기본값(전체)은 두 GPU를 합쳐 보여 준다.
 

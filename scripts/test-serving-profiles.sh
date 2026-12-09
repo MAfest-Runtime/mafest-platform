@@ -54,6 +54,14 @@ sed '/metricRelabelings:/,$d' "$test_dir/podmonitor.orig" >"$bench_monitor"
 assert_detected "측정 지표 이름 변경 누락" "bench_vllm:로 바꾸지 않는다"
 cp "$test_dir/podmonitor.orig" "$bench_monitor"
 
+# ── 측정 대시보드 사본 직접 수정 ──────────────────────────────────────────────
+# 정본(mafest-monitoring)을 거치지 않고 사본만 고치면 두 곳이 갈라진다.
+bench_dashboard="$test_dir/kustomize/overlays/bench/environment/bench-vllm.json"
+cp "$bench_dashboard" "$test_dir/bench-dashboard.orig"
+sed 's/측정용 vLLM (모델 비교)/측정용 vLLM/' "$test_dir/bench-dashboard.orig" >"$bench_dashboard"
+assert_detected "측정 대시보드 사본 직접 수정" "SOURCE.sha256과 다르다"
+cp "$test_dir/bench-dashboard.orig" "$bench_dashboard"
+
 # ── 1차 비교 프로필의 엔진 인자 차이 ─────────────────────────────────────────
 # 한 모델만 다른 인자를 쓰면 모델 차이와 설정 차이가 섞인다.
 candidate=$(ls -d "$test_dir"/kustomize/components/serving-profiles/bench-* | grep -v 'bench-qwen3-4b-fp8$' | head -n 1)
