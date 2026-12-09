@@ -164,7 +164,7 @@ kubectl --context $CTX -n persona-bench get pod -o wide
 
 - Pod가 `persona-gpu-bench-01`에 있어야 한다. 다른 노드에 있으면 멈추고 배치를 확인한다.
 - 모든 측정 프로필이 Deployment `persona-vllm`을 함께 쓴다. 다른 프로필을 적용하면 앞 모델이 먼저 내려간다.
-- 아직 다른 Pod는 이 vLLM을 부를 수 없다. 기동은 Pod 안에서 확인한다.
+- 이 vLLM을 부를 수 있는 것은 부하 생성 Pod와 Prometheus뿐이다. 기동은 Pod 안에서 먼저 확인한다.
 
 ```bash
 kubectl --context $CTX -n persona-bench exec deploy/persona-vllm -c vllm -- python3 -c \
@@ -172,6 +172,54 @@ kubectl --context $CTX -n persona-bench exec deploy/persona-vllm -c vllm -- pyth
 ```
 
 응답의 모델 이름이 `bench/qwen3-4b-fp8`이면 이 프로필이 떠 있는 것이다.
+
+## 3-1) 속도 측정
+
+측정용 vLLM에 요청을 보낼 수 있는 것은 부하 생성 Pod뿐이다. 이 Pod는 측정용 노드에서 vLLM과 같은 이미지로 뜨고 GPU는 쓰지 않는다.
+
+```bash
+kubectl --context $CTX apply -k kustomize/overlays/bench/load-generator
+kubectl --context $CTX -n persona-bench wait --for=condition=Ready pod -l app.kubernetes.io/name=persona-bench-load --timeout=10m
+LOAD=$(kubectl --context $CTX -n persona-bench get pod -l app.kubernetes.io/name=persona-bench-load -o name)
+```
+
+**자원 확인.** 측정용 노드는 4 vCPU·16GiB다. vLLM(CPU 2·메모리 8Gi 요청), 부하 생성 Pod(CPU 0.5·메모리 1Gi 요청,
+CPU 1·메모리 2Gi 상한), DaemonSet이 함께 들어가야 한다. 부하 생성 Pod가 Pending이면 아래로 남은 자원을 본다.
+
+```bash
+kubectl --context $CTX describe node $NODE | sed -n '/Allocatable:/,/Events:/p'
+```
+
+측정 중에는 노드 CPU 사용률도 같이 기록한다. vLLM의 CPU n-gram이 동시 8에서 약 1.6코어를 쓰므로, 부하 생성까지 겹쳐
+CPU가 포화되면 그 결과는 GPU나 모델이 아니라 CPU에 막힌 것이다. node-exporter 지표나 `kubectl top`으로 본다.
+
+**엔진 동작 확인(무작위 입력).** 아래는 vLLM이 요청을 받고 지표를 내는지 확인하는 용도다. **모델 선택에는 쓰지 않는다.**
+n-gram은 입력에 나온 문구가 출력에 반복될 때만 효과가 있는데, 무작위 입력에는 그런 반복이 없다.
+
+```bash
+MODEL=qwen3-4b-fp8
+MODEL_PATH=/models/Qwen/Qwen3-4B-Instruct-2507-FP8/8591804019c8b22094c3b5b4454e0edc05dffc98   # 띄운 프로필의 모델 경로
+kubectl --context $CTX -n persona-bench exec $LOAD -- vllm bench serve \
+  --backend openai-chat --base-url http://persona-vllm:8000 --endpoint /v1/chat/completions \
+  --model bench/$MODEL --tokenizer $MODEL_PATH \
+  --dataset-name random --random-input-len 4200 --random-output-len 256 --num-prompts 80 \
+  --max-concurrency 4 --seed 0 --save-result --result-dir /tmp/results
+kubectl --context $CTX -n persona-bench cp ${LOAD#pod/}:/tmp/results ./bench-results-$MODEL
+```
+
+**녹화 요청 재전송.** 모델 선택에 쓰는 속도 결과는 실제 해석 요청을 녹화해 다시 보낸 결과다. 재전송 도구와 실행 방법은
+mafest 담당이 정한다(platform은 이 Pod와 접근 경로만 제공한다). 녹화 요청에는 질문 원문이 들어 있으므로 Pod의 `/tmp`에만
+복사하고, 결과를 가져온 뒤 Pod와 함께 지운다. 선언, ConfigMap, 이미지, Git, 로그에 넣지 않는다.
+
+**지표.** Grafana의 "측정용 vLLM (모델 비교)" 대시보드(UID `persona-bench-vllm`)에서 본다. 측정용 vLLM 지표는 수집할 때
+이름이 `bench_vllm:*`로 바뀌어 운영 vLLM 대시보드에 섞이지 않는다. GPU 지표는 기존 GPU 대시보드에서 측정용 노드의
+instance를 골라 본다. GPU 대시보드의 instance 기본값(전체)은 두 GPU를 합쳐 보여 준다.
+
+측정이 끝나면 결과를 가져온 뒤 부하 생성 Pod를 지운다.
+
+```bash
+kubectl --context $CTX delete -k kustomize/overlays/bench/load-generator
+```
 
 ## 4) 내리기
 

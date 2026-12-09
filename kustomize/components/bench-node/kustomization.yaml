@@ -10,9 +10,12 @@ patches:
   - target:
       kind: Deployment|Job
     patch: |-
+      # nodeSelector 전체를 정한다. 원래 nodeSelector가 없는 Pod(부하 생성)에도 같은 규칙이 붙는다.
       - op: add
-        path: /spec/template/spec/nodeSelector/personaruntime.xyz~1gpu-role
-        value: bench
+        path: /spec/template/spec/nodeSelector
+        value:
+          personaruntime.xyz/node-pool: gpu
+          personaruntime.xyz/gpu-role: bench
       - op: replace
         path: /spec/template/spec/tolerations
         value:

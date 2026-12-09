@@ -8,10 +8,12 @@ kind: Kustomization
 namespace: persona-bench
 resources:
   - ../../persona-vllm
+  - podmonitor.yaml
 components:
   - ../../../components/bench-node
 patches:
   # 운영 PodMonitor는 persona-inference를 수집하도록 고정돼 있다. 여기서도 만들면 운영 vLLM을 두 번 수집한다.
+  # 측정용 vLLM은 podmonitor.yaml이 지표 이름을 바꿔 따로 수집한다.
   - target:
       kind: PodMonitor
       name: persona-vllm

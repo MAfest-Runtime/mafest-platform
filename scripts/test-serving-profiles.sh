@@ -33,9 +33,26 @@ sh "$test_dir/scripts/validate-serving-profiles.sh" >"$log" 2>&1 || { cat "$log"
 # taint 허용은 그대로여도 RuntimeClass가 운영 taint 허용을 더하므로 운영 GPU 노드로 갈 수 있게 된다.
 bench_node="$test_dir/kustomize/components/bench-node/kustomization.yaml"
 cp "$bench_node" "$test_dir/bench-node.orig"
-sed '/op: add/,/value: bench/d' "$test_dir/bench-node.orig" >"$bench_node"
+grep -v 'personaruntime.xyz/gpu-role: bench' "$test_dir/bench-node.orig" >"$bench_node"
 assert_detected "측정 Pod의 역할 label 누락" "다른 용도의 GPU 노드에 배치될 수 있다"
 cp "$test_dir/bench-node.orig" "$bench_node"
+
+# ── 측정용 vLLM 접근 확대 ────────────────────────────────────────────────────
+# 부하 생성 Pod 대신 다른 Pod가 측정용 vLLM을 부를 수 있게 된 상황이다.
+load_policy="$test_dir/kustomize/overlays/bench/environment/network-policy-load.yaml"
+cp "$load_policy" "$test_dir/load-policy.orig"
+awk '!done && /app.kubernetes.io\/name: persona-bench-load/ { sub(/persona-bench-load/, "other-pod"); done = 1 } { print }' \
+  "$test_dir/load-policy.orig" >"$load_policy"
+assert_detected "측정용 vLLM ingress 대상 변경" "허용 대상 밖이다"
+cp "$test_dir/load-policy.orig" "$load_policy"
+
+# ── 측정 지표 이름 변경 누락 ──────────────────────────────────────────────────
+# 이름을 바꾸지 않으면 운영 vLLM 대시보드에 측정 지표가 섞인다.
+bench_monitor="$test_dir/kustomize/base/persona-bench/serving/podmonitor.yaml"
+cp "$bench_monitor" "$test_dir/podmonitor.orig"
+sed '/metricRelabelings:/,$d' "$test_dir/podmonitor.orig" >"$bench_monitor"
+assert_detected "측정 지표 이름 변경 누락" "bench_vllm:로 바꾸지 않는다"
+cp "$test_dir/podmonitor.orig" "$bench_monitor"
 
 # ── 1차 비교 프로필의 엔진 인자 차이 ─────────────────────────────────────────
 # 한 모델만 다른 인자를 쓰면 모델 차이와 설정 차이가 섞인다.

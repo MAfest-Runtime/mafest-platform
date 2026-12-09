@@ -23,6 +23,7 @@ kubectl kustomize "$overlays/prod/persona-model-cache" >"$render_dir/bf16-seed.y
 kubectl kustomize "$overlays/prod/mafest-app" >"$render_dir/app.yaml"
 kubectl kustomize "$overlays/prod/gpu-runtime" >"$render_dir/runtime.yaml"
 kubectl kustomize "$overlays/bench/environment" >"$render_dir/bench-environment.yaml"
+kubectl kustomize "$overlays/bench/load-generator" >"$render_dir/bench-load.yaml"
 # 측정 프로필은 serving-<모델>과 seed-<모델>이 한 쌍이다. 새 모델을 더해도 검사에서 빠지지 않게 찾아서 돈다.
 bench_profiles=''
 for serving_dir in "$overlays"/bench/serving-*; do
@@ -34,7 +35,7 @@ done
 
 # 프로필 이름에는 공백이 없으므로 bench_profiles를 나눠 넘긴다.
 # shellcheck disable=SC2086
-ruby -ryaml - "$render_dir" "$repo_dir/argocd" $bench_profiles <<'RUBY'
+ruby -ryaml -rjson - "$render_dir" "$repo_dir/argocd" $bench_profiles <<'RUBY'
 # encoding: utf-8
 Encoding.default_external = Encoding::UTF_8
 render_dir, argocd_dir, *bench_profiles = ARGV
@@ -181,13 +182,38 @@ raise "persona-bench에 ingress·egress 기본 차단이 없다" unless policies
 end
 
 # 정책은 더해지므로 파일별이 아니라 namespace 전체에서 열린 규칙을 본다.
-raise "측정 환경에 열린 ingress가 있다" if policies.any? { |item| item["spec"]["ingress"].to_a.any? }
+VLLM_LABEL = { "app.kubernetes.io/name" => "persona-vllm" }.freeze
+LOAD_LABEL = { "app.kubernetes.io/name" => "persona-bench-load" }.freeze
+PROMETHEUS_PEER = {
+  "namespaceSelector" => { "matchLabels" => { "kubernetes.io/metadata.name" => "monitoring" } },
+  "podSelector" => { "matchLabels" => { "app.kubernetes.io/name" => "prometheus",
+                                         "app.kubernetes.io/instance" => "monitoring-stack-kube-prom-prometheus" } },
+}.freeze
+LOAD_PEER = { "podSelector" => { "matchLabels" => LOAD_LABEL } }.freeze
+VLLM_PORT = [{ "protocol" => "TCP", "port" => 8000 }].freeze
+
+# 측정용 vLLM에 들어올 수 있는 것은 같은 namespace의 부하 생성 Pod와 Prometheus뿐이다. 다른 Pod에는 ingress가 없다.
+policies.each do |item|
+  rules = item["spec"]["ingress"].to_a
+  next if rules.empty?
+  name = item.dig("metadata", "name")
+  raise "ingress는 측정용 vLLM에만 연다: #{name}" unless item.dig("spec", "podSelector", "matchLabels") == VLLM_LABEL
+  rules.each do |rule|
+    raise "측정용 vLLM ingress가 허용 대상 밖이다: #{name}" unless
+      rule["from"].to_a.length == 1 && [PROMETHEUS_PEER, LOAD_PEER].include?(rule["from"].first) && rule["ports"] == VLLM_PORT
+  end
+end
 fqdn_rules = []
 policies.flat_map { |item| item["spec"]["egress"].to_a.map { |rule| [item, rule] } }.each do |item, rule|
   if rule.key?("toFQDNs")
     raise "외부 호스트는 다운로드 Job에만 연다" unless
       item.dig("spec", "endpointSelector", "matchLabels") == { "app.kubernetes.io/name" => "persona-vllm-model-seed" }
     fqdn_rules << rule
+    next
+  end
+  # 부하 생성 Pod는 같은 namespace의 측정용 vLLM에만 나간다.
+  if item.dig("spec", "podSelector", "matchLabels") == LOAD_LABEL &&
+     rule["to"] == [{ "podSelector" => { "matchLabels" => VLLM_LABEL } }] && rule["ports"] == VLLM_PORT
     next
   end
   peers = rule["to"] || rule["toEndpoints"]
@@ -202,6 +228,50 @@ fqdn_rules.each do |rule|
   raise "외부 호스트는 HTTPS(TCP 443)만 연다" unless
     rule["toPorts"].to_a.flat_map { |entry| entry["ports"] } == [{ "port" => "443", "protocol" => "TCP" }]
 end
+
+# ── 부하 생성 Pod ────────────────────────────────────────────────────────────
+load_job = find_resource("#{render_dir}/bench-load.yaml", "Job")
+load_pod = load_job.dig("spec", "template", "spec")
+raise "부하 생성 Pod가 persona-bench 밖에 있다" unless load_job.dig("metadata", "namespace") == "persona-bench"
+raise "부하 생성 Pod label이 정책과 다르다" unless load_job.dig("spec", "template", "metadata", "labels").slice(*LOAD_LABEL.keys) == LOAD_LABEL
+raise "부하 생성 Pod는 측정용 GPU 노드에만 배치된다" unless schedulable?(load_pod, BENCH_NODE) && !schedulable?(load_pod, SERVING_NODE)
+load = container(load_pod, "containers", "load")
+# GPU를 요청하지 않아도 NVIDIA RuntimeClass로 뜨면 장치가 보일 수 있다. vLLM 측정과 GPU를 다투지 않게 둘 다 막는다.
+raise "부하 생성 Pod는 GPU를 쓰지 않는다" if load_pod.key?("runtimeClassName") ||
+  load.dig("resources", "limits").to_h.key?("nvidia.com/gpu") || load.dig("resources", "requests").to_h.key?("nvidia.com/gpu")
+raise "부하 생성 Pod는 vLLM과 같은 이미지를 쓴다" unless load["image"] == production_image
+raise "부하 생성 Pod에 CPU·메모리 제한이 없다" unless %w[cpu memory].all? { |key| load.dig("resources", "limits", key) }
+raise "부하 생성 Pod에 최대 실행 시간이 없다" unless load_job.dig("spec", "activeDeadlineSeconds").to_i.positive?
+
+# ── 측정 지표 ────────────────────────────────────────────────────────────────
+# 운영 vLLM 대시보드는 수집 대상 기본값이 전체라, 측정 지표가 같은 이름이면 운영 패널에 섞인다.
+# 측정용 vLLM 지표는 이름을 bench_vllm:로 바꿔 수집하고, 측정 대시보드는 그 이름만 읽는다.
+bench_serving = YAML.load_stream(File.read("#{render_dir}/bench-qwen3-4b-fp8-serving.yaml")).compact
+monitor = bench_serving.find { |item| item["kind"] == "PodMonitor" } || raise("측정용 vLLM PodMonitor가 없다")
+raise "측정용 PodMonitor는 persona-bench만 수집한다" unless monitor.dig("spec", "namespaceSelector", "matchNames") == ["persona-bench"]
+raise "측정용 PodMonitor는 monitoring-stack이 고르는 label이 있어야 한다" unless monitor.dig("metadata", "labels", "release") == "monitoring-stack"
+endpoint = monitor.dig("spec", "podMetricsEndpoints", 0)
+renames = endpoint.fetch("metricRelabelings", []).select { |item| item["targetLabel"] == "__name__" }
+raise "측정용 vLLM 지표 이름을 bench_vllm:로 바꾸지 않는다" unless renames.any? do |item|
+  item["sourceLabels"] == ["__name__"] && item["regex"] == "vllm:(.*)" && item["replacement"] == "bench_vllm:$1"
+end
+
+dashboard_map = environment.find { |item| item["kind"] == "ConfigMap" && item.dig("metadata", "labels", "grafana_dashboard") == "1" } ||
+  raise("측정 대시보드 ConfigMap이 없다")
+dashboard = JSON.parse(dashboard_map.fetch("data").values.first)
+raise "측정 대시보드 UID가 운영 대시보드와 겹친다" unless dashboard["uid"] == "persona-bench-vllm"
+expressions = []
+walk = lambda do |node|
+  case node
+  when Hash then node.each { |key, value| %w[expr query definition].include?(key) && value.is_a?(String) ? expressions << value : walk.call(value) }
+  when Array then node.each { |value| walk.call(value) }
+  end
+end
+walk.call(dashboard)
+raise "측정 대시보드에 쿼리가 없다" if expressions.empty?
+leaked = expressions.reject { |text| text.include?("bench_vllm:") || text.include?('namespace="persona-bench"') }
+raise "측정 대시보드가 운영 지표를 읽을 수 있다: #{leaked.first}" unless leaked.empty?
+raise "측정 대시보드가 이름을 바꾸기 전 vLLM 지표를 읽는다" if expressions.any? { |text| text =~ /(^|[^_])vllm:/ }
 
 # 측정 자원은 회차마다 사람이 올리고 지운다. Argo가 소유하면 지운 자원이 다음 Sync 때 되살아난다.
 Dir.glob("#{argocd_dir}/**/*.yaml").each do |path|

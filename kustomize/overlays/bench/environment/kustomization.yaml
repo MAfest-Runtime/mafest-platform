@@ -3,22 +3,37 @@
 # **이 디렉터리와 seed-*·serving-*를 가리키는 Argo Application을 만들지 않는다.** 회차마다 사람이 올리고
 # 지운다. scripts/validate-serving-profiles.sh가 Argo 참조를 막는다.
 #
-# 정책은 운영 추론 namespace의 선언을 다시 쓴다. 기본 차단, DNS, 모델 저장소 호스트만 남기고 운영 API와
-# Prometheus의 인입은 뺀다. 아직 측정용 vLLM을 부를 수 있는 Pod는 없다.
+# 정책은 운영 추론 namespace의 선언을 다시 쓴다. 기본 차단, DNS, 모델 저장소 호스트, Prometheus 수집을 남기고
+# 운영 API의 인입은 뺀다. 측정용 vLLM에는 부하 생성 Pod만 요청할 수 있다(network-policy-load.yaml).
+#
+# 측정 대시보드도 여기 둔다. Grafana sidecar가 모든 namespace의 grafana_dashboard=1 ConfigMap을 읽으므로,
+# 회차가 끝나 namespace를 지우면 대시보드도 함께 사라진다.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: persona-bench
 resources:
   - namespace.yaml
   - model-cache-pvc.yaml
+  - network-policy-load.yaml
   - ../../../base/networkpolicy/persona-inference
 patches:
   - target:
       kind: NetworkPolicy
-      name: allow-vllm-gateway|allow-vllm-metrics
+      name: allow-vllm-gateway
     patch: |-
       $patch: delete
       apiVersion: networking.k8s.io/v1
       kind: NetworkPolicy
       metadata:
         name: not-used
+configMapGenerator:
+  - name: persona-dashboard-bench-vllm
+    files:
+      - bench-vllm.json
+    options:
+      # Grafana sidecar가 이 이름을 찾지는 않지만, 회차 사이에 내용이 바뀌어도 같은 ConfigMap을 갱신하게 둔다.
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+        app.kubernetes.io/part-of: persona-platform
+        app.kubernetes.io/component: bench
