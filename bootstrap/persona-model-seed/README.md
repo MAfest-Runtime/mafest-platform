@@ -24,9 +24,12 @@ kubectl --context $CTX get nodes          # 대상 클러스터와 persona-gpu-0
 - **weight index가 없다.** 이 체크포인트는 `model.safetensors.index.json` 없이 단일 파일이다. 그래서 `seed_model.py`는
   index가 있으면 기존대로(index와 shard 존재), 없으면 `model.safetensors`를 필수로 확인하도록 일반화했고,
   vLLM의 init container는 파일 이름을 따로 정하지 않고 seed가 남긴 manifest의 파일과 크기를 확인한다. BF16은 index가 있어 `seed_model.py`의 판정이 그대로다.
-- **BF16 seed overlay를 다시 apply하지 않는다.** 스크립트가 바뀌어 ConfigMap 이름의 hash가 바뀌었고, 이미 끝난 BF16 Job은
-  옛 ConfigMap을 가리킨다. Job은 불변이라 `kustomize/overlays/prod/persona-model-cache`를 다시 apply하면 오류가 난다.
-  BF16 cache와 서빙에는 영향이 없다. BF16을 다시 검증해야 하면 Job을 지우고 적용한다.
+- **필수 파일은 다운로드 전에 확인한다.** config, tokenizer 파일, 가중치가 upstream에 없으면 받지 않고 실패한다.
+  `generation_config.json`은 없어도 되고, 있으면 다른 파일처럼 크기와 해시를 대조한다.
+- **이미 끝난 BF16·FP8 seed overlay를 다시 apply하지 않는다.** `seed_model.py`가 바뀌면 ConfigMap 이름의 hash도 바뀌는데,
+  끝난 Job은 옛 ConfigMap을 가리킨다. Job은 불변이라 `kustomize/overlays/prod/persona-model-cache`나
+  `kustomize/overlays/prod/persona-model-seed-qwen3-4b-fp8`을 다시 apply하면 오류가 난다. 받아 둔 모델과 서빙에는 영향이
+  없다. 다시 검증해야 하면 해당 Job만 지우고 적용한다.
 - **PVC 용량**: 40Gi 중 BF16이 약 7.5GiB라 여유는 약 32.5GiB이고 FP8 추가 후 약 27.7GiB다. seed는 `.staging`에서 같은
   파일시스템 안에서 rename하므로 이중으로 차지하지 않는다. 실제 사용량은 아래 1)로 확인한다.
 

@@ -75,6 +75,7 @@ kubectl kustomize kustomize/overlays/prod/maintenance-page
 sh scripts/validate-public-gateway-manifests.sh && sh scripts/test-public-gateway-manifests.sh
 sh scripts/validate-networkpolicy-manifests.sh && sh scripts/test-networkpolicy-manifests.sh
 sh scripts/validate-serving-profiles.sh && sh scripts/test-serving-profiles.sh
+python3 -B -m unittest discover -s kustomize/base/persona-model-cache/tests
 bash scripts/argo-preflight.sh --self-test
 sh scripts/validate-monitoring-manifests.sh   # Helm chart를 네트워크로 받아 렌더한다
 sh scripts/validate-mem-lab-declarations.sh
