@@ -13,14 +13,19 @@ runtimeClassName: nvidia
 hostPID: false
 hostNetwork: false
 
-# chart 기본값의 control-plane toleration을 대체한다. GPU 전용 taint를 허용한 Pod만
-# persona-gpu-01에 올라가므로 홈 워커·control-plane에서는 exporter가 실행되지 않는다.
+# chart 기본값의 control-plane toleration을 대체한다. 운영 GPU(persona-gpu-01)와 측정용 GPU
+# (persona-gpu-bench-01)의 전용 taint만 허용하므로 홈 워커·control-plane에서는 exporter가 실행되지 않는다.
+# 이 목록을 바꾸면 운영 GPU 노드의 exporter도 다시 시작된다.
 nodeSelector:
   personaruntime.xyz/node-pool: gpu
 tolerations:
   - key: personaruntime.xyz/dedicated
     operator: Equal
     value: gpu-serving
+    effect: NoSchedule
+  - key: personaruntime.xyz/dedicated
+    operator: Equal
+    value: gpu-bench
     effect: NoSchedule
 
 # 기본 counters는 profiling metric을 포함할 수 있어 DCGM이 SYS_ADMIN을 요구한다. 이

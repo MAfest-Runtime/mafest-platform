@@ -33,10 +33,16 @@ spec:
       runtimeClassName: nvidia
       nodeSelector:
         personaruntime.xyz/node-pool: gpu
+      # 운영 GPU와 측정용 GPU 노드 모두에서 GPU를 등록해야 한다. 이 목록을 바꾸면 운영 GPU 노드의 Pod도
+      # 다시 시작되므로 측정용 노드에서 vLLM을 띄운 동안에는 적용하지 않는다.
       tolerations:
         - key: personaruntime.xyz/dedicated
           operator: Equal
           value: gpu-serving
+          effect: NoSchedule
+        - key: personaruntime.xyz/dedicated
+          operator: Equal
+          value: gpu-bench
           effect: NoSchedule
         # 이후 GPU workload를 보호하려고 nvidia.com/gpu taint를 추가해도 device plugin
         # 자신이 먼저 Pending으로 밀려나는 것을 막는다.

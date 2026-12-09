@@ -13,7 +13,71 @@
 | GPU | `nvidia.com/gpu` 1장이 할당 가능 |
 | 볼륨 | local-path가 이 노드에 볼륨을 만들 수 있음 |
 
-노드 선언, device plugin 배치, local-path 허용 노드는 별도 작업이다. 하나라도 빠지면 Pod가 Pending에 머문다.
+하나라도 빠지면 Pod가 Pending에 머문다. 노드를 만드는 Terraform과 host 준비는 별도 절차다.
+
+## 0) 측정용 노드를 받기 전에 반영할 선언
+
+측정용 노드에서도 GPU 등록, 지표 수집, 볼륨 생성이 되도록 아래 선언이 이미 Git에 있다. 노드를 조인하기 전에 반영한다.
+
+| 선언 | 반영 방법 | 운영 GPU 노드 영향 |
+| --- | --- | --- |
+| NVIDIA device plugin | Argo `nvidia-device-plugin` 수동 Sync | DaemonSet Pod 재시작 |
+| DCGM exporter | Argo `dcgm-exporter` 수동 Sync | exporter 재시작, 그동안 GPU 지표 공백 |
+| node-exporter | Argo `monitoring-stack` 수동 Sync | node-exporter 재시작, 그동안 노드 지표 공백 |
+| local-path 허용 노드 | `bootstrap/local-path` 수동 적용 | 없음 |
+
+- Sync 전에 `scripts/argo-preflight.sh`로 승인 SHA와 diff를 확인한다.
+- DaemonSet 변경은 운영 GPU 노드의 Pod도 다시 시작한다. **측정용 노드에서 vLLM을 띄운 동안에는 적용하지 않는다.**
+  측정 결과의 GPU 지표가 끊기기 때문이다.
+- RuntimeClass `nvidia`는 바꾸지 않는다. 운영 taint만 허용하므로 운영 vLLM은 측정용 노드로 가지 않는다.
+
+## 0-1) 조인할 때 label과 taint 등록
+
+label과 taint는 `kubeadm join`의 설정 파일로 **처음부터** 등록한다. 조인한 뒤 `kubectl taint`로 붙이면 그 사이에
+일반 Pod가 GPU 노드로 들어올 수 있다.
+
+설정 파일은 host에만 만들고 Git, 채팅, 로그에 남기지 않는다. join token과 CA hash가 들어가기 때문이다. 아래는 형태만
+보여 주는 예시이며 `<...>` 값은 실제 클러스터에서 새로 받는다. API server가 v1.36이므로 `kubeadm.k8s.io/v1beta4`를 쓴다.
+
+```yaml
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: <control-plane 주소>:6443
+    token: <join token>
+    caCertHashes:
+      - <sha256:CA hash>
+nodeRegistration:
+  name: persona-gpu-bench-01
+  kubeletExtraArgs:
+    - name: node-labels
+      value: personaruntime.xyz/node-pool=gpu,personaruntime.xyz/gpu-role=bench
+  taints:
+    - key: personaruntime.xyz/dedicated
+      value: gpu-bench
+      effect: NoSchedule
+```
+
+```bash
+# GPU host에서. 파일 권한을 먼저 좁히고, 조인이 끝나면 지운다.
+sudo install -m 600 /dev/null /root/bench-join.yaml
+sudoedit /root/bench-join.yaml
+sudo kubeadm join --config /root/bench-join.yaml
+sudo rm /root/bench-join.yaml
+```
+
+조인 뒤 확인:
+
+```bash
+kubectl --context $CTX get node $NODE -L personaruntime.xyz/node-pool,personaruntime.xyz/gpu-role
+kubectl --context $CTX get node $NODE -o jsonpath='{.spec.taints}{"\n"}'
+kubectl --context $CTX get pods -A -o wide --field-selector spec.nodeName=$NODE
+```
+
+- cilium, kube-proxy, device plugin, DCGM exporter, node-exporter만 떠 있어야 한다. 그 밖의 Pod가 보이면 멈추고 원인을 찾는다.
+- `nvidia.com/gpu`가 할당 가능 자원에 1로 보여야 한다.
+- `taint`를 제거해서 문제를 해결하지 않는다. 운영 Pod가 측정용 노드로 들어오게 된다.
 
 ```bash
 CTX=<홈 클러스터 context>

@@ -10,9 +10,12 @@
 쓰지 못해 CNPG부터 기동에 실패한다. 이전 클러스터에서 확인된 문제이며 반드시 유지한다.
 
 **`nodePathMap`에 `DEFAULT_PATH_FOR_NON_LISTED_NODES`가 없다** — 의도적이다.
-볼륨을 만들 수 있는 노드는 `k8s-worker1`, `k8s-worker2`, `persona-gpu-01` 셋뿐이고, 그 외
+볼륨을 만들 수 있는 노드는 `k8s-worker1`, `k8s-worker2`, `persona-gpu-01`, `persona-gpu-bench-01` 넷뿐이고, 그 외
 노드(컨트롤 플레인 등)에서는 프로비저닝이 **실패한다**. 워크로드에 `nodeSelector`를 빠뜨렸을 때
 조용히 잘못된 노드에 볼륨이 생기는 것을 막는 안전장치다.
+
+**`persona-gpu-bench-01`은 측정용 모델 볼륨용으로 허용했다.** 노드가 없을 때는 이 항목이 아무 일도 하지 않는다.
+절차는 [측정용 vLLM 적용 절차](../persona-bench/README.md)에 있다.
 
 **`persona-gpu-01`은 vLLM 모델 캐시용으로 명시 허용했다.** Git 선언에는 추가됐지만, bootstrap은 Argo 밖이므로 실제 클러스터 반영과 GPU PVC `Bound` 실측 전까지 완료가 아니다. 반영은 control-plane에서
 사람이 이 ConfigMap을 적용하는 것이고, 확인 기준은 GPU 노드에 고정한 PVC가 `Bound`되는
@@ -22,7 +25,7 @@
 로컬 정적 검사(클러스터를 읽지 않는다):
 
 ```sh
-sh scripts/validate-local-path-bootstrap.sh   # 허용 노드 3개·경로·기본 경로 부재·StorageClass 기준
+sh scripts/validate-local-path-bootstrap.sh   # 허용 노드 4개·경로·기본 경로 부재·StorageClass 기준
 bash scripts/test-local-path-bootstrap.sh     # 위 기준을 하나씩 깨는 음성 사례
 ```
 

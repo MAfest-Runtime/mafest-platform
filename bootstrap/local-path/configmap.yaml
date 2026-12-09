@@ -13,6 +13,8 @@ data:
   # 목록에 없는 노드는 계속 실패해야 한다 — 기본 경로를 두면 nodeSelector가 빠진 PVC가
   # control-plane 디스크에 조용히 생긴다.
   #
+  # persona-gpu-bench-01은 모델 비교용 측정 노드다. persona-bench namespace의 모델 볼륨이 여기에 생긴다.
+  #
   # 이 파일은 bootstrap이라 Argo가 적용하지 않는다. Git에 고친 것만으로는 클러스터에 반영되지
   # 않는다 — control-plane에서 반영한 뒤 GPU 노드에 고정한 PVC가 Bound되는지 확인해야 한다.
   # scripts/validate-local-path-bootstrap.sh가 이 목록과 StorageClass 기준을 검사한다.
@@ -29,6 +31,10 @@ data:
         },
         {
           "node": "persona-gpu-01",
+          "paths": ["/opt/local-path-provisioner"]
+        },
+        {
+          "node": "persona-gpu-bench-01",
           "paths": ["/opt/local-path-provisioner"]
         }
       ]
