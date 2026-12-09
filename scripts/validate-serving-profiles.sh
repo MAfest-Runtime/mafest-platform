@@ -26,11 +26,12 @@ kubectl kustomize "$overlays/bench/environment" >"$render_dir/bench-environment.
 kubectl kustomize "$overlays/bench/load-generator" >"$render_dir/bench-load.yaml"
 kubectl kustomize "$overlays/bench/quality-eval" >"$render_dir/bench-eval.yaml"
 # 측정 프로필은 serving-<모델>과 seed-<모델>이 한 쌍이다. 새 모델을 더해도 검사에서 빠지지 않게 찾아서 돈다.
+# 2차 프로필(serving-<모델>-ngram)은 같은 모델을 쓰므로 1차의 seed-<모델>과 짝짓는다.
 bench_profiles=''
 for serving_dir in "$overlays"/bench/serving-*; do
   profile=${serving_dir##*/serving-}
   kubectl kustomize "$serving_dir" >"$render_dir/bench-$profile-serving.yaml"
-  kubectl kustomize "$overlays/bench/seed-$profile" >"$render_dir/bench-$profile-seed.yaml"
+  kubectl kustomize "$overlays/bench/seed-${profile%-ngram}" >"$render_dir/bench-$profile-seed.yaml"
   bench_profiles="$bench_profiles bench-$profile"
 done
 
@@ -143,15 +144,25 @@ raise "측정 프로필의 노출 이름이 서로 겹치거나 운영과 같다
 
 # 1차 비교는 모델만 바꾼다. 엔진 인자가 다르면 결과 차이가 모델 때문인지 설정 때문인지 알 수 없다.
 # 모델 하나가 이 조건으로 기동하지 못해 인자를 바꿀 때는 그 사실을 결과에 남기고 이 검사도 함께 고친다.
-first_stage_args = bench_profiles.to_h do |profile|
+# 2차(속도) 프로필은 이름이 -ngram으로 끝나고, 1차 인자에 n-gram 추측 디코딩 한 쌍만 더한다.
+bench_args = bench_profiles.to_h do |profile|
   vllm = container(find_resource("#{render_dir}/#{profile}-serving.yaml", "Deployment").dig("spec", "template", "spec"),
                    "containers", "vllm")
   [profile, vllm.fetch("args")]
 end
+first_stage_args, second_stage_args = bench_args.partition { |profile, _| !profile.end_with?("-ngram") }.map(&:to_h)
 unless first_stage_args.values.uniq.length <= 1
   raise "측정 프로필의 엔진 인자가 서로 다르다: #{first_stage_args.map { |profile, args| "#{profile}=#{args}" }.join(' / ')}"
 end
 raise "1차 비교 프로필은 n-gram 추측 디코딩을 끈다" if first_stage_args.values.flatten.include?("--speculative-config")
+second_stage_args.each do |profile, args|
+  base_profile = profile.delete_suffix("-ngram")
+  raise "#{profile}: 같은 모델의 1차 프로필(#{base_profile})이 없다" unless first_stage_args.key?(base_profile)
+  position = args.index("--speculative-config")
+  raise "#{profile}: 2차 프로필은 1차 인자에 --speculative-config 한 쌍만 더한다" unless
+    position && args.dup.tap { |rest| rest.slice!(position, 2) } == first_stage_args[base_profile] &&
+    JSON.parse(args.fetch(position + 1))["method"] == "ngram"
+end
 
 production_image = container(find_resource("#{render_dir}/fp8-serving.yaml", "Deployment").dig("spec", "template", "spec"),
                              "containers", "vllm").fetch("image")

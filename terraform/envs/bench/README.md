@@ -26,6 +26,8 @@
 같은 것: IMDSv2 required·hop limit 1·metadata tags disabled, instance profile 없음, `user_data` 없음,
 public inbound 기본 차단, 암호화 gp3, outbound 전체 허용(송신 필터링은 하지 않는다).
 
+회차 전체의 순서는 [측정 회차 절차](../../../bootstrap/persona-bench/MEASUREMENT.md)에 있다.
+
 ## 생성 전에 반드시 확인
 
 1. 현재 AWS 신원과 서울 리전을 직접 확인하고 `expected_account_id`를 설정한다.
