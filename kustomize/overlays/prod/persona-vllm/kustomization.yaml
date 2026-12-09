@@ -8,3 +8,5 @@ kind: Kustomization
 namespace: persona-inference
 resources:
   - ../../../base/persona-vllm
+components:
+  - ../../../components/serving-profiles/qwen3-4b-fp8

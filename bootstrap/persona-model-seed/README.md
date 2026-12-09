@@ -19,9 +19,11 @@ kubectl --context $CTX get nodes          # 대상 클러스터와 persona-gpu-0
 | 파일 | 10개, 합계 5,205,960,098 B (약 4.85 GiB). 가중치는 `model.safetensors` 5,190,053,264 B 하나 |
 | 양자화 | `quantization_config`: `quant_method: fp8`, `fmt: e4m3`, `activation_scheme: dynamic`, `weight_block_size: [128, 128]`, `modules_to_not_convert` 73개(`lm_head`, 36개 층의 `input_layernorm`·`post_attention_layernorm`) |
 
+- **모델과 revision은 서빙 프로필이 정한다.** `kustomize/components/serving-profiles/qwen3-4b-fp8`을 다운로드 Job과 운영
+  vLLM이 함께 읽는다. 바꾼 뒤에는 `sh scripts/validate-serving-profiles.sh`로 둘이 같은 모델인지 확인한다.
 - **weight index가 없다.** 이 체크포인트는 `model.safetensors.index.json` 없이 단일 파일이다. 그래서 `seed_model.py`는
   index가 있으면 기존대로(index와 shard 존재), 없으면 `model.safetensors`를 필수로 확인하도록 일반화했고,
-  운영 vLLM의 init container도 index 대신 `model.safetensors`를 확인한다. BF16 체크포인트는 index가 있어 판정이 같다.
+  vLLM의 init container는 파일 이름을 따로 정하지 않고 seed가 남긴 manifest의 파일과 크기를 확인한다. BF16은 index가 있어 `seed_model.py`의 판정이 그대로다.
 - **BF16 seed overlay를 다시 apply하지 않는다.** 스크립트가 바뀌어 ConfigMap 이름의 hash가 바뀌었고, 이미 끝난 BF16 Job은
   옛 ConfigMap을 가리킨다. Job은 불변이라 `kustomize/overlays/prod/persona-model-cache`를 다시 apply하면 오류가 난다.
   BF16 cache와 서빙에는 영향이 없다. BF16을 다시 검증해야 하면 Job을 지우고 적용한다.
@@ -124,7 +126,10 @@ kubectl --context $CTX -n persona-inference rollout status deploy/persona-vllm
 KUBE_CONTEXT=$CTX bash vllm-baseline-inspect.sh      # persona-ops-lab experiments/LLM-02-baseline
 ```
 
-- diff는 모델 경로, init container의 `dir=`·`revision` 검사·필수 파일, `--speculative-config` 두 줄만 바뀌어야 한다.
+- 적용하면 vLLM Pod가 재시작되고, 모델을 다시 올릴 때까지 추론이 멈춘다(Recreate). 중단해도 되는 시간에 적용한다.
+- BF16과 FP8 사이를 전환할 때 diff는 `MODEL_ID`·`MODEL_REVISION` 값과 `--speculative-config` 두 줄만 바뀌어야 한다.
+- 서빙 프로필 구조를 처음 적용할 때는 모델이 같아도 diff가 나온다. 공통 인자가 `args`에서 `command`로 옮겨 가고, 모델 경로와
+  노출 이름이 환경 변수로, init container가 manifest 확인으로 바뀐다. 최종 실행 인자 값은 같다.
 - 기동 로그에서 커널·추측 디코딩·KV cache를 확인한다. 예상: `MarlinFP8ScaledMMLinearKernel`(L4에서는 가중치만 FP8),
   async scheduling 비활성 경고, `method='ngram'`, KV cache 약 98,800토큰.
 

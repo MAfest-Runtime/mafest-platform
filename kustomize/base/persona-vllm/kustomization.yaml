@@ -1,4 +1,5 @@
-# vLLM 서빙: Qwen3-4B-Instruct-2507을 모델 cache PVC에서 read-only로 읽어 서빙한다.
+# vLLM 서빙: 서빙 프로필이 정한 모델을 모델 cache PVC에서 read-only로 읽어 서빙한다.
+# 이 base만 적용하지 않는다. overlay가 components에 프로필 하나를 적어야 모델이 정해진다.
 #
 # 상태: 운영자 제공 결과로 기동·추론·Target UP을 확인했다(2026-09-27). Argo Application은 없다.
 # - Namespace를 만들지 않는다. persona-inference는 이미 있다(kustomize/overlays/prod/persona-model-cache 소유).

@@ -1,0 +1,102 @@
+#!/bin/sh
+# 서빙 프로필 검사가 결함을 실제로 잡는지, vLLM 시작 전 확인이 덜 준비된 모델을 막는지 본다.
+# 복사본과 작은 합성 파일만 쓴다. 클러스터·GPU·실제 모델은 쓰지 않는다.
+set -eu
+
+for tool in kubectl ruby python3 mktemp cp sed grep; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "필요한 도구가 없습니다: $tool" >&2; exit 1; }
+done
+
+repo_dir=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+test_dir=$(mktemp -d "${TMPDIR:-/tmp}/persona-serving-profiles.XXXXXX")
+trap 'rm -rf "$test_dir"' EXIT HUP INT TERM
+log="$test_dir/result.log"
+
+mkdir "$test_dir/scripts"
+cp -R "$repo_dir/kustomize" "$test_dir/"
+cp "$repo_dir/scripts/validate-serving-profiles.sh" "$test_dir/scripts/"
+
+# ── 다운로드와 서빙의 revision 불일치 ────────────────────────────────────────
+# 결함이 없는 복사본이 먼저 통과해야 아래 실패를 결함 때문이라고 볼 수 있다.
+sh "$test_dir/scripts/validate-serving-profiles.sh" >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+
+# 프로필을 거치지 않고 다운로드 Job의 revision만 덮어쓴 상황이다.
+cat >>"$test_dir/kustomize/overlays/prod/persona-model-seed-qwen3-4b-fp8/kustomization.yaml" <<'YAML'
+  - target:
+      kind: Job
+    patch: |-
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: persona-vllm-model-seed
+      spec:
+        template:
+          spec:
+            containers:
+              - name: seed
+                env:
+                  - name: MODEL_REVISION
+                    value: "0000000000000000000000000000000000000000"
+YAML
+if sh "$test_dir/scripts/validate-serving-profiles.sh" >"$log" 2>&1; then
+  echo "누락: 다운로드와 서빙의 revision이 다른데 통과했다" >&2
+  exit 1
+fi
+grep -qF "다운로드 모델과 서빙 모델이 다르다" "$log" || { echo "기대와 다른 이유로 실패했다" >&2; cat "$log" >&2; exit 1; }
+echo "검출: 다운로드와 서빙의 revision 불일치"
+
+# ── vLLM 시작 전 확인 ────────────────────────────────────────────────────────
+# 렌더된 스크립트를 그대로 꺼내 합성 모델 폴더에 실행한다.
+kubectl kustomize "$repo_dir/kustomize/overlays/prod/persona-vllm" | ruby -ryaml -e '
+  pod = YAML.load_stream(STDIN.read).compact.find { |item| item["kind"] == "Deployment" }.dig("spec", "template", "spec")
+  check = pod["initContainers"].find { |item| item["name"] == "verify-model-cache" }
+  abort "시작 전 확인이 python3 -c 형태가 아니다" unless check["command"][0, 2] == ["python3", "-c"]
+  print check["command"][2]
+' >"$test_dir/check.py"
+
+MODEL_ID=example/model
+MODEL_REVISION=1111111111111111111111111111111111111111
+MODEL_PATH="$test_dir/model"
+export MODEL_ID MODEL_REVISION MODEL_PATH
+
+prepare_model() {
+  rm -rf "$MODEL_PATH"
+  mkdir "$MODEL_PATH"
+  printf 'weights' >"$MODEL_PATH/any-name.safetensors"
+  printf '{"model_id": "%s", "revision": "%s"}' "$MODEL_ID" "$MODEL_REVISION" >"$MODEL_PATH/.persona-seed-complete.json"
+  printf '{"model_id": "%s", "revision": "%s", "files": [{"path": "any-name.safetensors", "size": 7}]}' \
+    "$MODEL_ID" "$MODEL_REVISION" >"$MODEL_PATH/.persona-seed-manifest.json"
+}
+
+# $1 사례 이름, $2 기대 문구
+assert_blocked() {
+  if python3 "$test_dir/check.py" >"$log" 2>&1; then
+    echo "누락: $1 상태인데 시작을 허용했다" >&2
+    exit 1
+  fi
+  grep -qF "$2" "$log" || { echo "기대와 다른 이유로 막았다: $1" >&2; cat "$log" >&2; exit 1; }
+  echo "차단: $1"
+}
+
+prepare_model
+python3 "$test_dir/check.py" >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+echo "허용: 준비가 끝난 모델"
+
+prepare_model
+rm "$MODEL_PATH/.persona-seed-complete.json"
+assert_blocked "완료 표시 없음" "not ready"
+
+prepare_model
+rm "$MODEL_PATH/any-name.safetensors"
+assert_blocked "목록의 파일 없음" "not ready"
+
+prepare_model
+printf 'cut' >"$MODEL_PATH/any-name.safetensors"
+assert_blocked "파일 크기 다름" "size mismatch"
+
+prepare_model
+sed 's/1111/2222/' "$MODEL_PATH/.persona-seed-complete.json" >"$test_dir/marker"
+cp "$test_dir/marker" "$MODEL_PATH/.persona-seed-complete.json"
+assert_blocked "완료 표시의 revision 다름" "mismatch"
+
+echo "서빙 프로필 테스트 통과"

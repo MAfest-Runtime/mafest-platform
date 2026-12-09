@@ -29,6 +29,7 @@ MAfest Runtime의 Kubernetes, 네트워크, 스토리지, 배포 선언과 운�
 | `argocd/`, `bootstrap/` | Argo Application 선언, Argo 밖에서 설치하는 Cilium, CNPG Operator, CoreDNS, local-path, Traefik, namespace, 모델 seed |
 | `db/`, `helm/`, `deploy/` | DB 역할·권한 SQL, Helm values, 승인 Sync 기록, 멀티턴 배포 초안(`deploy/mafest-multiturn/drafts/`, 비활성) |
 | `kustomize/base/` | 리소스 정의 |
+| `kustomize/components/serving-profiles/` | vLLM 서빙 프로필(모델 id, revision, 노출 이름, 엔진 인자). 다운로드 Job과 vLLM이 함께 읽는다 |
 | `kustomize/overlays/{prod,exp}/` | 운영 Application과 수동 적용 대상, 실험 overlay(`persona-vllm-bf16`은 롤백용) |
 | `scripts/` | 렌더·정책 검증과 Sync 사전 점검 |
 | `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab 선언, 구성도 |
@@ -73,13 +74,14 @@ Argo 밖에서 사람이 `kubectl apply -k`로 적용하는 대상과 이유는 
 kubectl kustomize kustomize/overlays/prod/maintenance-page
 sh scripts/validate-public-gateway-manifests.sh && sh scripts/test-public-gateway-manifests.sh
 sh scripts/validate-networkpolicy-manifests.sh && sh scripts/test-networkpolicy-manifests.sh
+sh scripts/validate-serving-profiles.sh && sh scripts/test-serving-profiles.sh
 bash scripts/argo-preflight.sh --self-test
 sh scripts/validate-monitoring-manifests.sh   # Helm chart를 네트워크로 받아 렌더한다
 sh scripts/validate-mem-lab-declarations.sh
 sh scripts/test-mem-lab-negative.sh           # terraform 필요
 ```
 
-mafest 데이터·앱, vLLM, 모델 cache 선언의 검증기는 별도 비공개 저장소에서 관리한다.
+mafest 데이터·앱 선언과 vLLM·모델 cache의 나머지 검증기는 별도 비공개 저장소에서 관리한다.
 검사 성공은 실제 스케줄링과 무중단 배포의 증거가 아니다. Secret 값과 사용자 자료는 Git에 넣지 않는다.
 
 ## 운영 변경 절차
