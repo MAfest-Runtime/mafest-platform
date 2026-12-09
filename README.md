@@ -31,7 +31,7 @@ MAfest Runtime의 Kubernetes, 네트워크, 스토리지, 배포 선언과 운�
 | `kustomize/base/` | 리소스 정의 |
 | `kustomize/components/serving-profiles/` | vLLM 서빙 프로필(모델 id, revision, 노출 이름, 엔진 인자). 다운로드 Job과 vLLM이 함께 읽는다 |
 | `kustomize/overlays/{prod,exp}/` | 운영 Application과 수동 적용 대상, 실험 overlay(`persona-vllm-bf16`은 롤백용) |
-| `kustomize/overlays/bench/` | 측정용 GPU 노드의 모델 비교 환경. 선언만 있고 적용하지 않았다 |
+| `kustomize/overlays/bench/` | 측정용 GPU 노드의 모델 비교 환경과 정답표 평가 Pod(`quality-eval`). 선언만 있고 적용하지 않았다 |
 | `scripts/` | 렌더·정책 검증과 Sync 사전 점검 |
 | `terraform/`, `assets/` | AWS GPU 노드·라우터·mem-lab·측정용 GPU 노드(`envs/bench`) 선언, 구성도 |
 

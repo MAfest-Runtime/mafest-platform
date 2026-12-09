@@ -62,6 +62,23 @@ sed 's/측정용 vLLM (모델 비교)/측정용 vLLM/' "$test_dir/bench-dashboar
 assert_detected "측정 대시보드 사본 직접 수정" "SOURCE.sha256과 다르다"
 cp "$test_dir/bench-dashboard.orig" "$bench_dashboard"
 
+# ── 평가 Pod 설정이 운영 API와 갈라짐 ─────────────────────────────────────────
+# LLM 주소·모델 이름 말고 다른 값이 다르면 모델 차이가 아니라 설정 차이를 재게 된다.
+eval_job="$test_dir/kustomize/overlays/bench/quality-eval/job.yaml"
+cp "$eval_job" "$test_dir/eval-job.orig"
+awk '/name: MAFEST_LLM_RETRIES/ { print; getline; sub(/value: .*/, "value: \"3\"") } { print }' \
+  "$test_dir/eval-job.orig" >"$eval_job"
+assert_detected "평가 Pod 환경 변수 변경" "운영 API와 다르다"
+cp "$test_dir/eval-job.orig" "$eval_job"
+
+# ── 평가 Pod가 운영 vLLM으로 나감 ─────────────────────────────────────────────
+eval_policy="$test_dir/kustomize/overlays/bench/quality-eval/network-policy.yaml"
+cp "$eval_policy" "$test_dir/eval-policy.orig"
+sed 's/kubernetes.io\/metadata.name: persona-bench$/kubernetes.io\/metadata.name: persona-inference/' \
+  "$test_dir/eval-policy.orig" >"$eval_policy"
+assert_detected "평가 Pod egress를 운영 vLLM으로 변경" "DNS·DB·측정용 vLLM뿐이다"
+cp "$test_dir/eval-policy.orig" "$eval_policy"
+
 # ── 1차 비교 프로필의 엔진 인자 차이 ─────────────────────────────────────────
 # 한 모델만 다른 인자를 쓰면 모델 차이와 설정 차이가 섞인다.
 candidate=$(ls -d "$test_dir"/kustomize/components/serving-profiles/bench-* | grep -v 'bench-qwen3-4b-fp8$' | head -n 1)

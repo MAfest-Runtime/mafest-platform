@@ -164,7 +164,7 @@ kubectl --context $CTX -n persona-bench get pod -o wide
 
 - Pod가 `persona-gpu-bench-01`에 있어야 한다. 다른 노드에 있으면 멈추고 배치를 확인한다.
 - 모든 측정 프로필이 Deployment `persona-vllm`을 함께 쓴다. 다른 프로필을 적용하면 앞 모델이 먼저 내려간다.
-- 이 vLLM을 부를 수 있는 것은 부하 생성 Pod와 Prometheus뿐이다. 기동은 Pod 안에서 먼저 확인한다.
+- 이 vLLM을 부를 수 있는 것은 부하 생성 Pod, 품질 평가 Pod(올렸을 때만), Prometheus뿐이다. 기동은 Pod 안에서 먼저 확인한다.
 
 ```bash
 kubectl --context $CTX -n persona-bench exec deploy/persona-vllm -c vllm -- python3 -c \
@@ -173,9 +173,43 @@ kubectl --context $CTX -n persona-bench exec deploy/persona-vllm -c vllm -- pyth
 
 응답의 모델 이름이 `bench/qwen3-4b-fp8`이면 이 프로필이 떠 있는 것이다.
 
+## 3-0) 품질 측정(정답표)
+
+평가 Pod는 운영 API와 같은 이미지·환경 변수·Secret 참조로 앱을 프로세스 안에서 띄우고(`mafest.tools.llm_eval`),
+LLM만 측정용 vLLM으로 보낸다. 홈 워커(`k8s-worker1`, `k8s-worker2`)의 `mafest-app` namespace에서 뜨며 운영 API Service의
+대상이 아니다. 평가 Pod와 그 Pod가 쓰는 정책 세 개(mafest-app egress, DB ingress, 측정용 vLLM ingress)를 한 번에 올리고 지운다.
+
+```bash
+kubectl --context $CTX apply -k kustomize/overlays/bench/quality-eval
+kubectl --context $CTX -n mafest-app wait --for=condition=Ready pod -l app.kubernetes.io/name=mafest-eval --timeout=10m
+EVAL=$(kubectl --context $CTX -n mafest-app get pod -l app.kubernetes.io/name=mafest-eval -o name)
+```
+
+정답표는 이미지와 Git에 없다. mafest 담당이 준 파일을 Pod의 `/tmp`에만 복사한다(평가 Pod `/tmp`는 크기 제한 emptyDir).
+
+```bash
+kubectl --context $CTX -n mafest-app cp <정답표 파일> ${EVAL#pod/}:/tmp/eval_gold.json
+MODEL=qwen3-4b-fp8
+RUN=$MODEL-1
+kubectl --context $CTX -n mafest-app exec $EVAL -- env MAFEST_LLM_MODEL=bench/$MODEL \
+  python -m mafest.tools.llm_eval --out /tmp/$RUN --gold /tmp/eval_gold.json --run-id $RUN \
+  --vllm-image <측정용 vLLM 이미지 digest> --model-path <프로필의 모델 경로>
+kubectl --context $CTX -n mafest-app cp ${EVAL#pod/}:/tmp/$RUN ./eval-$RUN
+```
+
+- 다른 모델을 잴 때는 측정용 vLLM을 그 프로필로 바꾸고 `MODEL`만 바꿔 다시 실행한다. 평가 Pod는 다시 띄우지 않아도 된다.
+- 기준 모델과 후보마다 세 번씩 실행한다. 탈락 기준은 측정 명세의 1차 비교 규칙을 따른다.
+- 사고 과정 끄기는 앱 기본값(켜짐)이 모든 모델에 같게 적용된다.
+- 평가는 운영 DB를 읽는다. 확인 흐름이 세션 저장소에 기록을 남길 수 있으며, 그 정리 방법은 mafest 담당과 정한다.
+- 결과에는 정답표 질문이 들어 있다. 가져온 뒤 Pod와 함께 지우고, Git·공개 보고서·로그에 올리지 않는다.
+
+```bash
+kubectl --context $CTX delete -k kustomize/overlays/bench/quality-eval
+```
+
 ## 3-1) 속도 측정
 
-측정용 vLLM에 요청을 보낼 수 있는 것은 부하 생성 Pod뿐이다. 이 Pod는 측정용 노드에서 vLLM과 같은 이미지로 뜨고 GPU는 쓰지 않는다.
+속도 측정 요청은 부하 생성 Pod가 보낸다(품질 평가 Pod도 측정용 vLLM에 접근하지만 순서대로 1건씩만 보낸다). 이 Pod는 측정용 노드에서 vLLM과 같은 이미지로 뜨고 GPU는 쓰지 않는다.
 
 ```bash
 kubectl --context $CTX apply -k kustomize/overlays/bench/load-generator

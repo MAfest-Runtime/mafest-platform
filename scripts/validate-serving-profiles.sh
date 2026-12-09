@@ -24,6 +24,7 @@ kubectl kustomize "$overlays/prod/mafest-app" >"$render_dir/app.yaml"
 kubectl kustomize "$overlays/prod/gpu-runtime" >"$render_dir/runtime.yaml"
 kubectl kustomize "$overlays/bench/environment" >"$render_dir/bench-environment.yaml"
 kubectl kustomize "$overlays/bench/load-generator" >"$render_dir/bench-load.yaml"
+kubectl kustomize "$overlays/bench/quality-eval" >"$render_dir/bench-eval.yaml"
 # 측정 프로필은 serving-<모델>과 seed-<모델>이 한 쌍이다. 새 모델을 더해도 검사에서 빠지지 않게 찾아서 돈다.
 bench_profiles=''
 for serving_dir in "$overlays"/bench/serving-*; do
@@ -279,6 +280,73 @@ raise "측정 대시보드에 쿼리가 없다" if expressions.empty?
 leaked = expressions.reject { |text| text.include?("bench_vllm:") || text.include?('namespace="persona-bench"') }
 raise "측정 대시보드가 운영 지표를 읽을 수 있다: #{leaked.first}" unless leaked.empty?
 raise "측정 대시보드가 이름을 바꾸기 전 vLLM 지표를 읽는다" if expressions.any? { |text| text =~ /(^|[^_])vllm:/ }
+
+# ── 정답표 평가 Pod ──────────────────────────────────────────────────────────
+# 평가는 운영 API와 같은 설정으로 측정용 vLLM만 바꿔 부른다. 운영 API 선언이 바뀌었는데 평가 Pod가 옛 설정에
+# 머물면 모델 차이가 아니라 설정 차이를 재게 되므로, 운영 API 렌더와 직접 비교한다.
+EVAL_LABEL = { "app.kubernetes.io/name" => "mafest-eval" }.freeze
+BENCH_VLLM_URL = "http://persona-vllm.persona-bench.svc.cluster.local:8000"
+eval_resources = YAML.load_stream(File.read("#{render_dir}/bench-eval.yaml")).compact
+eval_job = eval_resources.find { |item| item["kind"] == "Job" } || raise("정답표 평가 Job이 없다")
+eval_pod = eval_job.dig("spec", "template", "spec")
+eval_container = container(eval_pod, "containers", "eval")
+api_spec = api
+api_container = container(api_spec, "containers", "api")
+raise "평가 Pod는 mafest-app namespace에 있다" unless eval_job.dig("metadata", "namespace") == "mafest-app"
+eval_labels = eval_job.dig("spec", "template", "metadata", "labels")
+raise "평가 Pod label이 정책과 다르다" unless eval_labels.slice(*EVAL_LABEL.keys) == EVAL_LABEL
+api_service = find_resource("#{render_dir}/app.yaml", "Service", "mafest-api")
+raise "평가 Pod가 운영 API Service의 대상이 된다" if api_service.dig("spec", "selector").all? { |key, value| eval_labels[key] == value }
+raise "평가 Pod 이미지가 운영 API와 다르다" unless eval_container["image"] == api_container["image"]
+raise "평가 Pod 배치가 운영 API와 다르다(홈 워커)" unless
+  eval_pod["affinity"].to_s.include?("kubernetes.io/hostname") &&
+  eval_pod.dig("affinity", "nodeAffinity") == api_spec.dig("affinity", "nodeAffinity")
+overrides = { "MAFEST_LLM_BASE_URL" => BENCH_VLLM_URL, "MAFEST_LLM_MODEL" => served_names.fetch("bench-qwen3-4b-fp8") }
+expected_env = api_container.fetch("env").map do |entry|
+  overrides.key?(entry["name"]) ? { "name" => entry["name"], "value" => overrides[entry["name"]] } : entry
+end
+raise "평가 Pod 환경 변수가 운영 API와 다르다(LLM 주소·모델 이름만 바꾼다)" unless eval_container.fetch("env") == expected_env
+raise "평가 Pod에 CPU·메모리 제한이 없다" unless %w[cpu memory].all? { |key| eval_container.dig("resources", "limits", key) }
+raise "평가 Pod에 최대 실행 시간이 없다" unless eval_job.dig("spec", "activeDeadlineSeconds").to_i.positive?
+raise "평가 Pod는 ServiceAccount token을 쓰지 않는다" unless eval_pod["automountServiceAccountToken"] == false
+tmp = eval_pod.fetch("volumes").find { |item| item["name"] == "tmp" }
+raise "정답표와 결과는 크기가 제한된 임시 볼륨에만 둔다" unless tmp && tmp.dig("emptyDir", "sizeLimit") &&
+  eval_pod.fetch("volumes").all? { |item| item.key?("emptyDir") }
+
+EVAL_PEER = { "namespaceSelector" => { "matchLabels" => { "kubernetes.io/metadata.name" => "mafest-app" } },
+              "podSelector" => { "matchLabels" => EVAL_LABEL } }.freeze
+eval_policies = eval_resources.select { |item| item["kind"] == "NetworkPolicy" }
+raise "평가 정책 외의 자원이 섞여 있다" unless (eval_resources - eval_policies - [eval_job]).empty?
+eval_policies.each do |item|
+  name = item.dig("metadata", "name")
+  case item.dig("metadata", "namespace")
+  when "mafest-app"
+    raise "mafest-app 쪽 정책은 평가 Pod의 egress만 연다: #{name}" unless
+      item.dig("spec", "podSelector", "matchLabels") == EVAL_LABEL && item.dig("spec", "policyTypes") == ["Egress"]
+    item.dig("spec", "egress").each do |rule|
+      target = rule["to"].to_a
+      dns = target.to_s.include?("kube-dns") && rule["ports"].all? { |port| port["port"] == 53 }
+      db = target == [{ "namespaceSelector" => { "matchLabels" => { "kubernetes.io/metadata.name" => "mafest-data" } },
+                        "podSelector" => { "matchLabels" => { "cnpg.io/cluster" => "mafest-db" } } }] &&
+           rule["ports"] == [{ "protocol" => "TCP", "port" => 5432 }]
+      bench = target == [{ "namespaceSelector" => { "matchLabels" => { "kubernetes.io/metadata.name" => "persona-bench" } },
+                           "podSelector" => { "matchLabels" => VLLM_LABEL } }] && rule["ports"] == VLLM_PORT
+      raise "평가 Pod egress는 DNS·DB·측정용 vLLM뿐이다: #{name}" unless dns || db || bench
+    end
+  when "mafest-data"
+    raise "DB 쪽 정책은 평가 Pod의 5432 인입만 연다: #{name}" unless
+      item.dig("spec", "podSelector", "matchLabels") == { "cnpg.io/cluster" => "mafest-db" } &&
+      item.dig("spec", "ingress") == [{ "from" => [EVAL_PEER], "ports" => [{ "protocol" => "TCP", "port" => 5432 }] }]
+  when "persona-bench"
+    raise "측정용 vLLM 쪽 정책은 평가 Pod의 8000 인입만 연다: #{name}" unless
+      item.dig("spec", "podSelector", "matchLabels") == VLLM_LABEL &&
+      item.dig("spec", "ingress") == [{ "from" => [EVAL_PEER], "ports" => VLLM_PORT }]
+  else
+    raise "평가 정책이 예상 밖의 namespace에 있다: #{name}"
+  end
+end
+raise "평가 정책은 mafest-app·mafest-data·persona-bench 세 곳에 하나씩이다" unless
+  eval_policies.map { |item| item.dig("metadata", "namespace") }.sort == %w[mafest-app mafest-data persona-bench]
 
 # 측정 자원은 회차마다 사람이 올리고 지운다. Argo가 소유하면 지운 자원이 다음 Sync 때 되살아난다.
 Dir.glob("#{argocd_dir}/**/*.yaml").each do |path|

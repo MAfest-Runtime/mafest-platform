@@ -1,0 +1,103 @@
+# 평가 Pod가 쓰는 세 길. 운영 정책 파일을 고치지 않고 회차에만 올렸다가 지운다(NetworkPolicy는 더해진다).
+# - mafest-app: 평가 Pod는 DNS, DB, 측정용 vLLM에만 나간다. 운영 vLLM에는 가지 않는다.
+# - mafest-data: DB가 평가 Pod의 5432 인입을 받는다.
+# - persona-bench: 측정용 vLLM이 평가 Pod의 8000 인입을 받는다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bench-allow-eval-egress
+  namespace: mafest-app
+  labels:
+    app.kubernetes.io/part-of: persona-platform
+    app.kubernetes.io/component: bench-eval
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mafest-eval
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mafest-data
+          podSelector:
+            matchLabels:
+              cnpg.io/cluster: mafest-db
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: persona-bench
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: persona-vllm
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bench-allow-eval-db-ingress
+  namespace: mafest-data
+  labels:
+    app.kubernetes.io/part-of: persona-platform
+    app.kubernetes.io/component: bench-eval
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: mafest-db
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mafest-app
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mafest-eval
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bench-allow-eval-vllm-ingress
+  namespace: persona-bench
+  labels:
+    app.kubernetes.io/part-of: persona-platform
+    app.kubernetes.io/component: bench-eval
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: persona-vllm
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mafest-app
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mafest-eval
+      ports:
+        - protocol: TCP
+          port: 8000
